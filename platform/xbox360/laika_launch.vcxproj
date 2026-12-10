@@ -1,0 +1,105 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Project DefaultTargets="Build" ToolsVersion="4.0" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <!-- LAIKA Launch, Xbox 360 dashboard (Visual Studio 2010 + Xbox 360 SDK).
+       Outputs go to platform\xbox360\<Configuration>\. -->
+  <ItemGroup Label="ProjectConfigurations">
+    <ProjectConfiguration Include="Release|Xbox 360">
+      <Configuration>Release</Configuration>
+      <Platform>Xbox 360</Platform>
+    </ProjectConfiguration>
+  </ItemGroup>
+  <PropertyGroup Label="Globals">
+    <ProjectGuid>{8E2B5C71-4A3D-4C9E-B1F2-7D3A9C0E5B24}</ProjectGuid>
+    <Keyword>Xbox360Proj</Keyword>
+    <ProjectName>laika_launch</ProjectName>
+  </PropertyGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.Default.props" />
+  <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Release|Xbox 360'" Label="Configuration">
+    <ConfigurationType>Application</ConfigurationType>
+    <CharacterSet>MultiByte</CharacterSet>
+  </PropertyGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.props" />
+  <PropertyGroup>
+    <LLRepoRoot>$([System.IO.Path]::GetFullPath('$(MSBuildProjectDirectory)\..\..'))\</LLRepoRoot>
+    <LLVersion>$([System.IO.File]::ReadAllText('$(LLRepoRoot)VERSION').Trim())</LLVersion>
+    <LinkIncremental>false</LinkIncremental>
+  </PropertyGroup>
+  <ItemDefinitionGroup>
+    <ClCompile>
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <WarningLevel>Level3</WarningLevel>
+      <DebugInformationFormat>ProgramDatabase</DebugInformationFormat>
+      <ExceptionHandling>Async</ExceptionHandling>
+      <BufferSecurityCheck>false</BufferSecurityCheck>
+      <RuntimeTypeInfo>false</RuntimeTypeInfo>
+      <PreprocessorDefinitions>_XBOX;Z_SOLO;H64_VERSION=$(LLVersion);NDEBUG;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <!-- ScreenScraper's developer credentials: a local file, never in the repository. -->
+      <PreprocessorDefinitions Condition="Exists('$(MSBuildProjectDirectory)\xb_ss_secret.h')">HAVE_SS_SECRET;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <AdditionalIncludeDirectories>$(LLRepoRoot);%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <CompileAs>CompileAsCpp</CompileAs>
+      <Optimization>Full</Optimization>
+      <FavorSizeOrSpeed>Speed</FavorSizeOrSpeed>
+      <FunctionLevelLinking>true</FunctionLevelLinking>
+      <StringPooling>true</StringPooling>
+      <RuntimeLibrary>MultiThreaded</RuntimeLibrary>
+    </ClCompile>
+    <Link>
+      <GenerateDebugInformation>true</GenerateDebugInformation>
+      <ProgramDatabaseFile>$(OutDir)$(ProjectName).pdb</ProgramDatabaseFile>
+      <GenerateMapFile>true</GenerateMapFile>
+      <OptimizeReferences>true</OptimizeReferences>
+      <EnableCOMDATFolding>true</EnableCOMDATFolding>
+      <AdditionalDependencies>xapilib.lib;d3d9.lib;d3dx9.lib;xgraphics.lib;xboxkrnl.lib;xaudio2.lib;xmcore.lib;xinput2.lib;xnet.lib;xav.lib</AdditionalDependencies>
+    </Link>
+    <ImageXex>
+      <ConfigurationFile>title\xex.xml</ConfigurationFile>
+    </ImageXex>
+  </ItemDefinitionGroup>
+  <ItemGroup>
+    <ClCompile Include="..\..\core\common\h64_log.cpp" />
+    <ClCompile Include="..\..\core\common\h64_png.cpp" />
+    <!-- zlib, inflate only (PNG), compiled as C. -->
+    <ClCompile Include="..\..\third_party\zlib\adler32.c;..\..\third_party\zlib\crc32.c;..\..\third_party\zlib\inffast.c;..\..\third_party\zlib\inflate.c;..\..\third_party\zlib\inftrees.c;..\..\third_party\zlib\zutil.c">
+      <CompileAs>CompileAsC</CompileAs>
+      <WarningLevel>TurnOffAllWarnings</WarningLevel>
+    </ClCompile>
+    <!-- BearSSL 0.6 (TLS for XboxUnity), compiled as C; portable code paths only. -->
+    <ClCompile Include="..\..\third_party\bearssl\src\**\*.c">
+      <CompileAs>CompileAsC</CompileAs>
+      <WarningLevel>TurnOffAllWarnings</WarningLevel>
+      <AdditionalIncludeDirectories>..\..\third_party\bearssl\inc;..\..\third_party\bearssl\src;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <PreprocessorDefinitions>inline=__inline;BR_USE_WIN32_RAND=0;BR_USE_WIN32_TIME=0;BR_USE_URANDOM=0;BR_USE_UNIX_TIME=0;BR_RDRAND=0;BR_AES_X86NI=0;BR_SSE2=0;BR_POWER8=0;BR_INT128=0;BR_UMUL128=0;BR_LE_UNALIGNED=0;BR_BE_UNALIGNED=0;BR_64=1;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+    </ClCompile>
+    <ClCompile Include="main.cpp" />
+    <ClCompile Include="ll_ftp.cpp" />
+    <ClCompile Include="ll_fx.cpp" />
+    <ClCompile Include="ll_games.cpp" />
+    <ClCompile Include="ll_smc.cpp" />
+    <ClCompile Include="ll_texload.cpp" />
+    <ClCompile Include="ll_icons.cpp" />
+    <ClCompile Include="ll_ss.cpp" />
+    <ClCompile Include="ll_media.cpp" />
+    <ClCompile Include="ll_gameopts.cpp" />
+    <ClCompile Include="ll_settings.cpp" />
+    <ClCompile Include="ll_screens.cpp" />
+    <ClCompile Include="ll_online.cpp" />
+    <ClCompile Include="ll_files.cpp" />
+    <ClCompile Include="ll_disc.cpp" />
+    <ClCompile Include="ll_tu.cpp" />
+    <ClCompile Include="ll_screens2.cpp" />
+    <ClCompile Include="ll_weather.cpp" />
+    <ClCompile Include="ll_avatars.cpp" />
+    <ClCompile Include="ll_update.cpp" />
+    <ClCompile Include="ll_scrape.cpp" />
+    <ClCompile Include="ll_stubs.cpp" />
+    <ClCompile Include="xb_audio.cpp" />
+    <ClCompile Include="xb_ui.cpp" />
+    <ClCompile Include="xb_net.cpp">
+      <AdditionalIncludeDirectories>..\..\third_party\bearssl\inc;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+    </ClCompile>
+  </ItemGroup>
+  <ItemGroup>
+    <None Include="title\xex.xml" />
+  </ItemGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
+</Project>

@@ -1,0 +1,137 @@
+// LAIKA Launch - LAIKA 64's online players (see ll_online.h).
+#include <xtl.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "../../core/common/h64_log.h"
+#include "ll_online.h"
+#include "xb_net.h"
+
+#define SERVER "laika64.laikaemu.workers.dev"
+#define POLL_MS 30000
+
+static CRITICAL_SECTION s_lock;
+static HANDLE s_wake;
+static OnlineState s_state;
+
+static void copy_field(char *dst, const char *src, size_t size)
+{
+    strncpy(dst, src ? src : "", size - 1);
+    dst[size - 1] = 0;
+}
+
+// Splits `line` at tabs into at most `max` fields; returns how many.
+static int split(char *line, char **f, int max)
+{
+    int n = 0;
+    while (n < max)
+    {
+        char *tab;
+        f[n++] = line;
+        tab = strchr(line, '\t');
+        if (!tab) break;
+        *tab = 0;
+        line = tab + 1;
+    }
+    return n;
+}
+
+static void parse(char *body, OnlineState *st)
+{
+    char *line = body, *next;
+    memset(st, 0, sizeof(*st));
+    if (strncmp(body, "OK", 2)) return;
+    for (; line && *line; line = next)
+    {
+        char *f[9];
+        int n;
+        next = strchr(line, '\n');
+        if (next) *next++ = 0;
+        if (line[0] && line[strlen(line) - 1] == '\r') line[strlen(line) - 1] = 0;
+        n = split(line, f, 9);
+        if (!strcmp(f[0], "N") && n >= 4)
+        {
+            st->online = atoi(f[1]);
+            st->roomCount = atoi(f[2]);
+            st->gameCount = atoi(f[3]);
+        }
+        else if (!strcmp(f[0], "U") && n >= 7 && st->users < ONLINE_MAX_USERS)
+        {
+            OnlineUser *u = &st->user[st->users++];
+            copy_field(u->name, f[1], sizeof(u->name));
+            copy_field(u->country, f[2], sizeof(u->country));
+            u->avatar = atoi(f[3]);
+            copy_field(u->status, f[4], sizeof(u->status));
+            u->inRoom = atoi(f[5]);
+            u->playingS = atoi(f[6]);
+        }
+        else if (!strcmp(f[0], "R") && n >= 8 && st->rooms < ONLINE_MAX_ROOMS)
+        {
+            OnlineRoom *r = &st->room[st->rooms++];
+            copy_field(r->host, f[1], sizeof(r->host));
+            r->avatar = atoi(f[2]);
+            r->players = atoi(f[3]);
+            r->size = atoi(f[4]);
+            copy_field(r->game, f[5], sizeof(r->game));
+            copy_field(r->name, f[6], sizeof(r->name));
+            r->locked = atoi(f[7]);
+        }
+        else if (!strcmp(f[0], "G") && n >= 4 && st->games < ONLINE_MAX_ROOMS)
+        {
+            OnlineGame *g = &st->game[st->games++];
+            copy_field(g->game, f[1], sizeof(g->game));
+            g->seconds = atoi(f[2]);
+            copy_field(g->players, f[3], sizeof(g->players));
+        }
+    }
+    st->ok = 1;
+}
+
+static DWORD WINAPI online_thread(LPVOID)
+{
+    static OnlineState fresh;   // (large: off the stack)
+    for (;;)
+    {
+        if (NetStart(0))
+        {
+            u8 *body = NULL;
+            u32 len = 0;
+            int status = NetGet(SERVER, "/v1/launch", 1, &body, &len, 128 * 1024, NULL, 0);
+            if (status == 200 && body)
+            {
+                parse((char *)body, &fresh);
+                fresh.at = GetTickCount();
+                EnterCriticalSection(&s_lock);
+                if (fresh.ok) s_state = fresh;
+                LeaveCriticalSection(&s_lock);
+            }
+            else H64_INFO("[online] /v1/launch: HTTP %d", status);
+            free(body);
+        }
+        WaitForSingleObject(s_wake, POLL_MS);
+    }
+}
+
+void OnlineStart(void)
+{
+    HANDLE t;
+    InitializeCriticalSection(&s_lock);
+    s_wake = CreateEvent(NULL, FALSE, FALSE, NULL);
+    t = CreateThread(NULL, 128 * 1024, online_thread, NULL, CREATE_SUSPENDED, NULL);
+    if (t)
+    {
+        XSetThreadProcessor(t, 4);
+        ResumeThread(t);
+        CloseHandle(t);
+    }
+}
+
+void OnlineRefresh(void) { SetEvent(s_wake); }
+
+void OnlineGet(OnlineState *out)
+{
+    EnterCriticalSection(&s_lock);
+    *out = s_state;
+    LeaveCriticalSection(&s_lock);
+}

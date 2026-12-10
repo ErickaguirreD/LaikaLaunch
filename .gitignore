@@ -1,0 +1,13 @@
+platform/xbox360/xb_ss_secret.h
+platform/xbox360/Release/
+*.sdf
+ipch/
+*.suo
+*.user
+release/
+*.xex
+*.log
+# local: mockups, console deploy (IP and FTP login), launcher
+proto_*
+upload_console.ps1
+iniciar claude.bat
