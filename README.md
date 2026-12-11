@@ -4,6 +4,16 @@ LAIKA Launch is a dashboard for the Xbox 360, made by the team behind [LAIKA 64]
 
 It's a hobby project, in Spanish for now.
 
+## Screenshots
+
+| | |
+|---|---|
+| ![Home: Canales](screenshots/home-canales.jpg) | ![Settings](screenshots/settings.jpg) |
+| ![Home: Saludo](screenshots/home-saludo.jpg) | ![Home: Reloj](screenshots/home-reloj.jpg) |
+| ![Library: carousel](screenshots/library-carousel.jpg) | ![Library: 3D cases](screenshots/library-3d-cases.jpg) |
+| ![Library: wheel](screenshots/library-wheel.jpg) | ![Library: mosaic](screenshots/library-mosaic.jpg) |
+| ![Library: spotlight](screenshots/library-spotlight.jpg) | ![Library: tiles](screenshots/library-tiles.jpg) |
+
 ## What you need
 
 - An Xbox 360 with RGH or JTAG.
@@ -18,11 +28,13 @@ Newer versions install themselves: **Ajustes > Consola > Actualizar LAIKA Launch
 
 ## What it does
 
-- **Home screen** with the last game played, the clock, the weather and several styles (BACK changes them).
-- **Game library** in several views: carousel, grid, list, spotlight, shelf, rows, mosaic, wheel and cinema. Box art, fan art and names come from ScreenScraper, XboxUnity and Xbox.com.
+- **Home screen** in five styles (Saludo, Reloj, Lista, Canales, Mosaico; BACK changes them), with the last game played, the clock and the weather (a preview of the next days on the Clima section).
+- **Game library** in many views: carousel, 3D cases, grid, gallery, list, table, columns, spotlight, mosaic, wheel and cinema. Box art, fan art and names come from ScreenScraper, XboxUnity and Xbox.com.
 - **Game details**: play, favourite, title updates, the game's files.
-- **Ajustes**: fans and temperatures, network and FTP server, storage, appearance (resolution up to 1080p, interface zoom, backgrounds), weather by city, LAIKA 64 Online.
-- **LAIKA 64 Online**: who is online and in which room, with your LAIKA 64 profile and avatar.
+- **Ajustes** in LAIKA 64's style: appearance, backgrounds (animated effects and your own wallpapers), music and sounds, library, LAIKA 64 Online, console (fans, temperatures, FTP, updates, backup, parental control), community and tools.
+- **Quick settings with START**: music, volume, FTP, do not disturb, background, fans, files, turn off or restart.
+- **LAIKA 64 Online**: who is online and in which room, with your LAIKA 64 profile and avatar; link your account, copy a profile between copies of LAIKA 64 or create one.
+- **8 languages**: Spanish, English, Portuguese, French, German, Italian, Russian and Arabic.
 - **Comunidad**: Telegram, Discord and the animated avatars of LAIKA 64.
 
 ## Building
