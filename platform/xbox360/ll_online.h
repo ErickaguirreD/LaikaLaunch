@@ -20,11 +20,16 @@ struct OnlineState
     OnlineUser user[ONLINE_MAX_USERS];
     OnlineRoom room[ONLINE_MAX_ROOMS];
     OnlineGame game[ONLINE_MAX_ROOMS];
+    // the general chat's newest message (a server that tells it: chatId 0 otherwise)
+    int chatId, chatAvatar;
+    char chatTag[24], chatText[200];
 };
 
 void OnlineStart(void);
 // Asks again now (Y on the online page).
 void OnlineRefresh(void);
+// 1 while a screen shows the list (the home, LAIKA Online, the chat): asked every 30 s then, else seldom.
+void OnlineSetWanted(int on);
 // A copy of the latest answer.
 void OnlineGet(OnlineState *out);
 

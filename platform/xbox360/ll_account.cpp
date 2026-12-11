@@ -598,6 +598,19 @@ void AccountCopiesScan(void)
 
 int AccountCopiesScanning(void) { return (int)s_scanning; }
 
+void AccountCountryAsk(void)
+{
+    static volatile LONG asked;
+    HANDLE t;
+    if (s_country[0] || InterlockedExchange(&asked, 1)) return;
+    if ((t = CreateThread(NULL, 32 * 1024, country_thread, NULL, CREATE_SUSPENDED, NULL)) != NULL)
+    {
+        XSetThreadProcessor(t, 4);
+        ResumeThread(t);
+        CloseHandle(t);
+    }
+}
+
 int AccountCopies(AccountCopy *out, int max)
 {
     int n;

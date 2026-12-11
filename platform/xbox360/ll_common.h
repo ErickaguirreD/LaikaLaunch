@@ -36,6 +36,8 @@ void DrawAvatar(float cx, float cy, float r, const char *name);
 // The screen's title on the left under the header.
 void DrawTitle(const char *title, const char *sub);
 void DrawFooter(const char *hints, const char *right);
+// TV and Radio: their volume's card shown a moment (main.cpp, as the music's).
+void MediaVolumeShown(void);
 // LAIKA Launch's brand (Laika and the chrome name) fitted in a box: Ajustes' logo.
 void DrawBrand(float x, float y, float w, float h);
 // LAIKA Online opened on Mi cuenta (profiles: on its LAIKA 64 profiles page).
@@ -44,7 +46,8 @@ void OnlineOpenAccount(int profiles);
 // Screens of ll_screens.cpp. Each returns 1 when B leaves it.
 int OnlineScreenInput(WORD b);    // 1: B taken (the account page closed), else B leaves the page
 void OnlineScreenDraw(void);
-int FilesScreenInput(WORD b);
+int FilesScreenInput(WORD b);   // 1 B left it, 2 a video to play (FilesVideo)
+const char *FilesVideo(void);
 void FilesScreenDraw(void);
 void FilesScreenOpen(void);
 // The settings' rows (Ajustes' groups list them by these).

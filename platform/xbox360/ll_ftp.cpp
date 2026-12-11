@@ -13,7 +13,8 @@
 
 #define SO_MARKINSECURE 0x5801   // RGH homebrew: allow this socket outside Xbox Live
 #define MAX_CLIENTS 4
-#define XFER_BUF (256 * 1024)
+#define XFER_BUF (512 * 1024)   // each of a client's two transfer buffers
+#define SOCK_BUF (1024 * 1024)   // a data connection's socket buffers (TCP's window)
 
 static int cfg_login_ok(const char *user, const char *pass);   // the user and password as set (FtpConfigure)
 static char s_ipText[32];
@@ -27,6 +28,25 @@ static void insecure(SOCKET s)
 {
     BOOL one = TRUE;
     setsockopt(s, SOL_SOCKET, SO_MARKINSECURE, (const char *)&one, sizeof(one));
+}
+
+// Big socket buffers (before listen / connect: the window is agreed then): XNet's own are a few KB.
+static void big_buffers(SOCKET s)
+{
+    static int logged;
+    int size = SOCK_BUF, got = 0, len = sizeof(got);
+    if (setsockopt(s, SOL_SOCKET, SO_RCVBUF, (const char *)&size, sizeof(size)) != 0)
+    {
+        size = 256 * 1024;
+        setsockopt(s, SOL_SOCKET, SO_RCVBUF, (const char *)&size, sizeof(size));
+    }
+    setsockopt(s, SOL_SOCKET, SO_SNDBUF, (const char *)&size, sizeof(size));
+    if (!logged)
+    {
+        logged = 1;
+        getsockopt(s, SOL_SOCKET, SO_RCVBUF, (char *)&got, &len);
+        H64_INFO("[ftp] data socket buffers %d KB", got / 1024);
+    }
 }
 
 static void timeouts(SOCKET s, int ms)
@@ -155,12 +175,14 @@ static int open_data(Client *c)
         if (c->data != INVALID_SOCKET)
         {
             insecure(c->data);
+            big_buffers(c->data);
             if (connect(c->data, (sockaddr *)&c->port, sizeof(c->port)) != 0) { closesocket(c->data); c->data = INVALID_SOCKET; }
         }
         c->havePort = 0;
     }
     if (c->data == INVALID_SOCKET) return 0;
     insecure(c->data);
+    big_buffers(c->data);
     timeouts(c->data, 30000);
     return 1;
 }
@@ -250,15 +272,36 @@ static void cmd_retr(Client *c, const char *arg)
     DWORD got;
     int ok = 1;
     if (!arg_path(c, arg, virt, real)) { reply(c, "550 No such file"); return; }
-    f = CreateFile(real, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN, NULL);
+    f = CreateFile(real, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN | FILE_FLAG_OVERLAPPED, NULL);
     if (f == INVALID_HANDLE_VALUE) { reply(c, "550 Cannot open file"); return; }
     at.QuadPart = c->rest;
     c->rest = 0;
-    SetFilePointerEx(f, at, NULL, FILE_BEGIN);
     reply(c, "150 Opening BINARY mode data connection");
     if (!open_data(c)) { CloseHandle(f); reply(c, "425 No data connection"); return; }
-    while (ReadFile(f, c->buf, XFER_BUF, &got, NULL) && got)
-        if (!send_all(c->data, c->buf, (int)got)) { ok = 0; break; }
+    {
+        // two buffers: the file's next part read (overlapped) while this one is sent
+        OVERLAPPED ov;
+        int cur = 0, pending;
+        memset(&ov, 0, sizeof(ov));
+        ov.hEvent = CreateEvent(NULL, TRUE, FALSE, NULL);
+        ov.Offset = at.LowPart;
+        ov.OffsetHigh = (DWORD)at.HighPart;
+        pending = ReadFile(f, c->buf, XFER_BUF, NULL, &ov) || GetLastError() == ERROR_IO_PENDING;
+        while (pending)
+        {
+            char *part = c->buf + cur * XFER_BUF;
+            if (!GetOverlappedResult(f, &ov, &got, TRUE) || !got) break;
+            at.QuadPart += got;
+            ov.Offset = at.LowPart;
+            ov.OffsetHigh = (DWORD)at.HighPart;
+            ResetEvent(ov.hEvent);
+            cur ^= 1;
+            pending = ReadFile(f, c->buf + cur * XFER_BUF, XFER_BUF, NULL, &ov) || GetLastError() == ERROR_IO_PENDING;
+            if (!send_all(c->data, part, (int)got)) { ok = 0; break; }
+        }
+        if (pending) { CancelIo(f); GetOverlappedResult(f, &ov, &got, TRUE); }
+        CloseHandle(ov.hEvent);
+    }
     CloseHandle(f);
     close_data(c);
     if (ok) reply(c, "226 Transfer complete");
@@ -273,16 +316,49 @@ static void cmd_stor(Client *c, const char *arg, int append)
     int ok = 1, n;
     DWORD put;
     if (!arg_path(c, arg, virt, real)) { reply(c, "553 Cannot write there"); return; }
-    f = CreateFile(real, GENERIC_WRITE, FILE_SHARE_READ, NULL, append || c->rest ? OPEN_ALWAYS : CREATE_ALWAYS, 0, NULL);
+    f = CreateFile(real, GENERIC_WRITE, FILE_SHARE_READ, NULL, append || c->rest ? OPEN_ALWAYS : CREATE_ALWAYS, FILE_FLAG_OVERLAPPED, NULL);
     if (f == INVALID_HANDLE_VALUE) { reply(c, "553 Cannot create file"); return; }
-    if (append) { at.QuadPart = 0; SetFilePointerEx(f, at, NULL, FILE_END); }
+    at.QuadPart = 0;
+    if (append) GetFileSizeEx(f, &at);
     else if (c->rest) { at.QuadPart = c->rest; SetFilePointerEx(f, at, NULL, FILE_BEGIN); SetEndOfFile(f); }
     c->rest = 0;
     reply(c, "150 Ok to send data");
     if (!open_data(c)) { CloseHandle(f); reply(c, "425 No data connection"); return; }
-    while ((n = recv(c->data, c->buf, XFER_BUF, 0)) > 0)
-        if (!WriteFile(f, c->buf, (DWORD)n, &put, NULL) || put != (DWORD)n) { ok = 0; break; }
-    if (n < 0) ok = 0;
+    {
+        // two buffers: one written to the file (overlapped) while the other fills from the network (filled whole
+        // before it is written: fewer, bigger writes)
+        OVERLAPPED ov;
+        int cur = 0, writing = 0, fill = 0;
+        memset(&ov, 0, sizeof(ov));
+        ov.hEvent = CreateEvent(NULL, TRUE, FALSE, NULL);
+        for (;;)
+        {
+            char *part = c->buf + cur * XFER_BUF;
+            n = recv(c->data, part + fill, XFER_BUF - fill, 0);
+            if (n > 0) fill += n;
+            if (n > 0 && fill < XFER_BUF) continue;
+            if (writing)
+            {
+                if (!GetOverlappedResult(f, &ov, &put, TRUE)) { ok = 0; writing = 0; break; }
+                writing = 0;
+            }
+            if (fill)
+            {
+                ov.Offset = at.LowPart;
+                ov.OffsetHigh = (DWORD)at.HighPart;
+                ResetEvent(ov.hEvent);
+                if (!WriteFile(f, part, (DWORD)fill, NULL, &ov) && GetLastError() != ERROR_IO_PENDING) { ok = 0; break; }
+                writing = 1;
+                at.QuadPart += fill;
+                fill = 0;
+                cur ^= 1;
+            }
+            if (n <= 0) break;
+        }
+        if (writing && !GetOverlappedResult(f, &ov, &put, TRUE)) ok = 0;
+        if (n < 0) ok = 0;
+        CloseHandle(ov.hEvent);
+    }
     CloseHandle(f);
     close_data(c);
     if (ok) reply(c, "226 Transfer complete");
@@ -324,6 +400,7 @@ static void cmd_pasv(Client *c)
         SOCKET s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
         if (s == INVALID_SOCKET) break;
         insecure(s);
+        big_buffers(s);
         memset(&sa, 0, sizeof(sa));
         sa.sin_family = AF_INET;
         sa.sin_port = htons((u_short)port);
@@ -581,7 +658,7 @@ static DWORD WINAPI server_thread(LPVOID)
             insecure(cs);
             timeouts(cs, 300000);
             c = (Client *)calloc(1, sizeof(Client));
-            if (c) c->buf = (char *)malloc(XFER_BUF);
+            if (c) c->buf = (char *)malloc(2 * XFER_BUF);
             if (!c || !c->buf)
             {
                 if (c) free(c);

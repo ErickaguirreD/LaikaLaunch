@@ -26,6 +26,9 @@ static void defaults(Settings *s)
     s->fxSpeed = 100;
     s->musicMode = XB_MUSIC_ORDER;
     s->musicVolume = 60;
+    s->mediaVolume = 80;
+    s->contentLang = -1;
+    s->videoFit = 0;
     s->sfxOn = 1;
     s->sfxVolume = 70;
     s->borderWidth = 1;
@@ -90,6 +93,9 @@ void SettingsLoad(Settings *s)
         else if (!strcmp(line, "music")) s->musicMode = v;
         else if (!strcmp(line, "musictrack")) { strncpy(s->musicTrack, eq, sizeof(s->musicTrack) - 1); }
         else if (!strcmp(line, "musicvolume")) s->musicVolume = v;
+        else if (!strcmp(line, "mediavolume")) s->mediaVolume = v;
+        else if (!strcmp(line, "contentlang")) s->contentLang = v;
+        else if (!strcmp(line, "videofit")) s->videoFit = v;
         else if (!strcmp(line, "sfx")) s->sfxOn = v;
         else if (!strcmp(line, "sfxvolume")) s->sfxVolume = v;
         else if (!strcmp(line, "sfxstyle")) s->sfxStyle = v;
@@ -170,6 +176,9 @@ void SettingsLoad(Settings *s)
     s->musicMode = clampi(s->musicMode, 0, XB_MUSIC_OFF);
     if (s->musicMode != XB_MUSIC_OFF) s->musicOrder = s->musicMode;
     s->musicVolume = clampi(s->musicVolume, 0, 100);
+    s->mediaVolume = clampi(s->mediaVolume, 0, 100);
+    s->contentLang = clampi(s->contentLang, -1, LANG_COUNT - 1);
+    s->videoFit = clampi(s->videoFit, 0, 3);
     s->sfxVolume = clampi(s->sfxVolume, 0, 100);
     s->sfxStyle = clampi(s->sfxStyle, 0, XB_SFX_STYLE_COUNT - 1);
     s->borderColor = clampi(s->borderColor, 0, FxPaletteCount());
@@ -259,6 +268,7 @@ void SettingsSave(const Settings *s)
     {
         int k;
         fprintf(f, "lang=%s\n", s->lang >= 0 ? LangCode(s->lang) : "auto");
+        fprintf(f, "mediavolume=%d\ncontentlang=%d\nvideofit=%d\n", s->mediaVolume, s->contentLang, s->videoFit);
         fprintf(f, "wall=%d\nwallfile=%s\nwallfit=%d\nwallsecs=%d\nwalltrans=%d\nwallshuffle=%d\nwalldim=%d\nmusicorder=%d\n", s->wallOn, s->wallFile,
                 s->wallFit, s->wallSecs, s->wallTrans, s->wallShuffle, s->wallDim, s->musicOrder);
         fprintf(f, "tabviews=");
@@ -305,6 +315,7 @@ void SettingsApply(const Settings *s)
     UiSetWallpapers(WALL_DIR, s->wallOn, s->wallFile, s->wallSecs, s->wallTrans, s->wallDim, s->wallFit, s->wallShuffle);
     GamesSetNameSlot(SettingsNameSlot(s));
     xb_audio_set_music_volume(s->musicVolume);
+    xb_audio_set_preview_volume(s->mediaVolume);
     xb_audio_set_sfx_volume(s->sfxVolume);
     xb_audio_ui_enable(s->sfxOn);
     xb_audio_ui_style(s->sfxStyle);

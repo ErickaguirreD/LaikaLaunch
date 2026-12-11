@@ -25,7 +25,7 @@ OUT = os.path.join(SRC, "ll_lang_table.h")
 LANGS = ["es", "en", "pt", "fr", "de", "it", "ru", "ar"]
 # Files with no on-screen text (protocols, logs, file formats).
 SKIPFILES = {"ll_ftp.cpp", "xb_net.cpp", "ll_stubs.cpp", "ll_smc.cpp", "ll_settings.cpp", "ll_texload.cpp", "ll_media.cpp",
-             "ll_scrape.cpp", "ll_ss.cpp", "ll_icons.cpp", "xb_audio.cpp", "ll_fx.cpp", "ll_online.cpp", "ll_disc.cpp", "ll_update.cpp"}
+             "ll_scrape.cpp", "ll_ss.cpp", "ll_icons.cpp", "xb_audio.cpp", "ll_fx.cpp", "ll_online.cpp", "ll_disc.cpp", "ll_update.cpp", "ll_radio.cpp"}
 # Literals that look like text but are not shown (or are names that never change).
 EXCLUDE = {".new", "path=", "XEX2", "CON ", "LIVE", "PIRS", "Content", "Cache", "$SystemUpdate", "Compatibility", "Partition",
            "System Volume Information", "000D0000", "XBEH", "TU_", "MediaID", "TitleUpdateID", "Version", "Size", "UploadDate",

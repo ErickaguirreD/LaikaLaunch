@@ -32,6 +32,11 @@
 #include "ll_gameopts.h"
 #include "ll_icons.h"
 #include "ll_weather.h"
+#include "ll_radio.h"
+#include "ll_tv.h"
+#include "ll_hub.h"
+#include "ll_chat.h"
+#include "ll_tvplay.h"
 #include "ll_avatars.h"
 #include "xb_launch_name.h"
 #include "xb_laika_head.h"
@@ -52,9 +57,9 @@
 static FILE *s_log;
 static CRITICAL_SECTION s_logLock;
 
-static void file_sink(int, const char *line)
+static void file_sink(int level, const char *line)
 {
-    if (!s_log) return;
+    if (!s_log || level == H64_LOG_DEBUG) return;   // (the debug level: diagnostics, not written)
     EnterCriticalSection(&s_logLock);
     fputs(line, s_log);
     fputc('\n', s_log);
@@ -3008,6 +3013,7 @@ static void draw_saver(void)
 // ---- LAIKA Online notices: a room opened, a game started, a player connected (Ajustes > LAIKA Online) ----
 struct Notice { char who[24], title[64], sub[96]; DWORD at; int join, avatar; };   // avatar -1: none (a game)
 static std::vector<Notice> s_notices;
+static void notice_sound(void);   // (below)
 static DWORD s_noticeAt;          // when the one shown came up
 static OnlineState s_seen;        // the last answer looked at (large: not on the stack)
 static int s_seenOk;
@@ -3069,21 +3075,26 @@ static void notices_update(void)
                     s_notices.push_back(n);
                 }
             }
-        if (!s_notices.empty() && !s_noticeAt) { s_noticeAt = GetTickCount(); xb_audio_ui_sound(XB_SFX_NOTIFY); }
+        if (!s_notices.empty() && !s_noticeAt) { s_noticeAt = GetTickCount(); notice_sound(); }
     }
     s_seen = now;
     s_seenOk = 1;
 }
 
-// The notice shown (6 s each, the next after it); its join (the right stick's button) when it has one.
+// The notice shown (4 s each, the next after it); its join (the right stick's button) when it has one.
+static void notice_sound(void)
+{
+    if (TvState() != TV_PLAYING && !RadioPlaying()) xb_audio_ui_sound(XB_SFX_NOTIFY);   // (quiet over a video or the radio)
+}
+
 static const Notice *notice_current(void)
 {
     if (s_notices.empty()) return NULL;
-    if (GetTickCount() - s_noticeAt > 6000)
+    if (GetTickCount() - s_noticeAt > 4000)
     {
         s_notices.erase(s_notices.begin());
         s_noticeAt = s_notices.empty() ? 0 : GetTickCount();
-        if (s_noticeAt) xb_audio_ui_sound(XB_SFX_NOTIFY);
+        if (s_noticeAt) notice_sound();
         return s_notices.empty() ? NULL : &s_notices[0];
     }
     return &s_notices[0];
@@ -3091,25 +3102,32 @@ static const Notice *notice_current(void)
 
 static void draw_notice(void)
 {
+    // a pill under the clock, as wide as what it says: the face (a green dot: connected), the title, the status dimmer,
+    // RS when one can join
     const Notice *n = notice_current();
-    const float age = n ? (GetTickCount() - s_noticeAt) / 1000.0f : 0, in = age < 0.25f ? age / 0.25f : age > 5.6f ? (6.0f - age) / 0.4f : 1.0f;
-    const float x = UI_WIDTH - 470 + (1.0f - in) * 60, y = 90;
-    char fit[96];
+    const float age = n ? (GetTickCount() - s_noticeAt) / 1000.0f : 0, in = age < 0.25f ? age / 0.25f : age > 3.6f ? (4.0f - age) / 0.4f : 1.0f;
+    const float h = 40, y = 70 - (1.0f - in) * 10;
+    char title[96], sub[96];
+    float tw, sw, w, x;
     if (!n || in <= 0) return;
-    UiShadow(x, y, 422, 96, 16, 24, D3DCOLOR_ARGB((int)(150 * in), 0, 0, 0));
-    UiRoundRect(x, y, 422, 96, 16, D3DCOLOR_ARGB((int)(245 * in), 24, 28, 42), D3DCOLOR_ARGB((int)(245 * in), 24, 28, 42));
-    UiRoundRing(x, y, 422, 96, 16, 2, AccentColor((int)(255 * in)));
-    LLAvatar(x + 48, y + 48, 28, n->avatar, n->who);
-    UiTextFit(UI_BOLD, 16, 300, n->title, fit, sizeof(fit));
-    UiText(UI_BOLD, 16, x + 92, y + 26, UiAlpha(COL_TEXT, in), fit, UI_LEFT);
-    UiTextFit(UI_REGULAR, 13, 300, n->sub, fit, sizeof(fit));
-    UiText(UI_REGULAR, 13, x + 92, y + 50, UiAlpha(COL_DIM, in), fit, UI_LEFT);
+    UiTextFit(UI_BOLD, 13, 340, n->title, title, sizeof(title));
+    UiTextFit(UI_REGULAR, 11, 220, n->sub, sub, sizeof(sub));
+    tw = UiTextWidth(UI_BOLD, 13, title);
+    sw = sub[0] ? UiTextWidth(UI_REGULAR, 11, sub) + 16 : 0;
+    w = 14 + 28 + 10 + tw + sw + (n->join ? 46 : 0) + 16;
+    x = UI_WIDTH - 48 - w;
+    UiShadow(x, y, w, h, 20, 14, D3DCOLOR_ARGB((int)(120 * in), 0, 0, 0));
+    UiRoundRect(x, y, w, h, 20, D3DCOLOR_ARGB((int)(235 * in), 22, 24, 34), D3DCOLOR_ARGB((int)(235 * in), 22, 24, 34));
+    LLAvatar(x + 28, y + 20, 14, n->avatar, n->who);
+    UiCircle(x + 39, y + 31, 4, D3DCOLOR_ARGB((int)(255 * in), 80, 210, 120));
+    UiText(UI_BOLD, 13, x + 52, y + 20, UiAlpha(COL_TEXT, in), title, UI_LEFT);
+    if (sub[0]) UiText(UI_REGULAR, 11, x + 52 + tw + 16, y + 20, UiAlpha(COL_DIM, in), sub, UI_LEFT);
     if (n->join)
     {
-        UiRoundRect(x + 92, y + 62, 200, 24, 12, D3DCOLOR_ARGB((int)(230 * in), 40, 60, 110), D3DCOLOR_ARGB((int)(230 * in), 40, 60, 110));
-        UiFooter(x + 98, y + 74, "RS:Unirme (abre LAIKA 64)");
+        const float jx = x + w - 16 - 34;
+        UiRoundRect(jx, y + 9, 34, 22, 11, D3DCOLOR_ARGB((int)(230 * in), 40, 60, 110), D3DCOLOR_ARGB((int)(230 * in), 40, 60, 110));
+        UiText(UI_BOLD, 10, jx + 17, y + 20, UiAlpha(COL_TEXT, in), "RS", UI_CENTER);
     }
-    UiText(UI_REGULAR, 11, x + 404, y + 24, UiAlpha(COL_DIM, in), "ahora", UI_RIGHT);
 }
 
 // ---- START menu: squares as the Xbox 360's, icons in LAIKA 64's colours (Ajustes > Interfaz > Estilo del menú START) ----
@@ -3631,16 +3649,27 @@ static void draw_scan(void)
 
 // The screens.
 enum { SCR_LIBRARY = 0, SCR_DETAILS, SCR_MENU, SCR_SCAN, SCR_FILES, SCR_ONLINE, SCR_SEARCH, SCR_ACTIVITY, SCR_TU, SCR_TUALL, SCR_CONTENT, SCR_WEATHER, SCR_HOME,
-       SCR_SYSTEM };
+       SCR_SYSTEM, SCR_RADIO, SCR_TV, SCR_HUB, SCR_CHAT };
 static Settings s_settingsBefore;   // the settings as Ajustes opened (settings_done compares)
 
 // ---- RS: the music, as LAIKA 64 - up and down its volume (kept when let go), left and right the next track or the
 // one before (its name shown a moment) ----
 static float s_musicVolAt = -10.0f, s_musicNowAt = -100.0f;
+static int s_volMedia;   // the card shows TV's and Radio's volume (changed there), not the music's
 #define VOLBAR_SHOW 3.0f    // seconds shown after the last change
 #define VOLBAR_SLIDE 0.3f   // sliding in and out
 
-static void music_stick(void)
+// TV and Radio: their volume's card (LB/RB there, the stick)
+void MediaVolumeShown(void)
+{
+    const float shown = UiTime() - s_musicVolAt;
+    s_volMedia = 1;
+    s_musicVolAt = shown >= 0 && shown < VOLBAR_SHOW + VOLBAR_SLIDE ? UiTime() - VOLBAR_SLIDE : UiTime();
+    s_musicNowAt = -100.0f;
+}
+
+// `media`: TV or Radio open - the stick's up and down are their volume, its sides change no track.
+static void music_stick(int media)
 {
     static DWORD stepAt;
     static int changed, side;
@@ -3648,7 +3677,7 @@ static void music_stick(void)
     int ry = 0, rx = 0, now;
     if (XInputGetState(0, &ps) == ERROR_SUCCESS) { ry = ps.Gamepad.sThumbRY; rx = ps.Gamepad.sThumbRX; }
     now = (rx > 20000 || rx < -20000) && abs(rx) > abs(ry) ? (rx > 0 ? 1 : -1) : 0;
-    if (now && now != side && !xb_audio_music_skip(now))
+    if (now && now != side && !media && !xb_audio_music_skip(now))
     {
         s_musicNowAt = UiTime();
         s_musicVolAt = -100.0f;   // (the volume's card gives way)
@@ -3661,10 +3690,13 @@ static void music_stick(void)
         if (t - stepAt >= 70)
         {
             float shown = UiTime() - s_musicVolAt;
-            g_settings.musicVolume += ry > 0 ? 2 : -2;
-            if (g_settings.musicVolume < 0) g_settings.musicVolume = 0;
-            if (g_settings.musicVolume > 100) g_settings.musicVolume = 100;
-            xb_audio_set_music_volume(g_settings.musicVolume);
+            int *vol = media ? &g_settings.mediaVolume : &g_settings.musicVolume;
+            *vol += ry > 0 ? 2 : -2;
+            if (*vol < 0) *vol = 0;
+            if (*vol > 100) *vol = 100;
+            if (media) xb_audio_set_preview_volume(*vol);
+            else xb_audio_set_music_volume(*vol);
+            s_volMedia = media;
             // the card comes in, or - already in - stays put
             s_musicVolAt = shown >= 0 && shown < VOLBAR_SHOW + VOLBAR_SLIDE ? UiTime() - VOLBAR_SLIDE : UiTime();
             s_musicNowAt = -100.0f;
@@ -3693,13 +3725,13 @@ static void music_bars(void)
         y = -h + (24 + h) * a;
         UiShadow((UI_WIDTH - w) * 0.5f, y + 6, w, h, 14, 24, D3DCOLOR_ARGB((int)(120 * a), 0, 0, 0));
         UiRoundRect((UI_WIDTH - w) * 0.5f, y, w, h, 14, D3DCOLOR_ARGB((int)(230 * a), 33, 35, 46), D3DCOLOR_ARGB((int)(230 * a), 27, 29, 38));
-        LLIcon(UI_ICON_MUSIC, (UI_WIDTH - w) * 0.5f + 28, y + h * 0.5f, UiAlpha(COL_TEXT, a));
+        LLIcon(s_volMedia ? UI_ICON_SOUND : UI_ICON_MUSIC, (UI_WIDTH - w) * 0.5f + 28, y + h * 0.5f, UiAlpha(COL_TEXT, a));
         {
             const float bx = (UI_WIDTH - w) * 0.5f + 54, bw = w - 54 - 70, by = y + h * 0.5f - 4;
             UiRoundRect(bx, by, bw, 8, 4, D3DCOLOR_ARGB((int)(50 * a), 255, 255, 255), D3DCOLOR_ARGB((int)(35 * a), 255, 255, 255));
-            UiRoundRect(bx, by, bw * g_settings.musicVolume / 100.0f, 8, 4, AccentColor((int)(255 * a)), AccentColor((int)(255 * a)));
+            UiRoundRect(bx, by, bw * (s_volMedia ? g_settings.mediaVolume : g_settings.musicVolume) / 100.0f, 8, 4, AccentColor((int)(255 * a)), AccentColor((int)(255 * a)));
         }
-        sprintf(num, "%d%%", g_settings.musicVolume);
+        sprintf(num, "%d%%", s_volMedia ? g_settings.mediaVolume : g_settings.musicVolume);
         UiText(UI_BOLD, 19, (UI_WIDTH + w) * 0.5f - 18, y + h * 0.5f, UiAlpha(COL_TEXT, a), num, UI_RIGHT);
     }
     else if (tn >= 0 && tn <= 3.0f + 0.25f)
@@ -4054,12 +4086,15 @@ static void quick_draw(void)
 }
 
 // ---- The home (approved design D): the last game's art behind, a greeting, the weather, "Seguir jugando", a dock ----
-enum { DOCK_360 = 0, DOCK_ARCADE, DOCK_XBOX, DOCK_APPS, DOCK_EMU, DOCK_WEATHER, DOCK_COUNT };
-static const char *const s_dockNames[DOCK_COUNT] = { "Xbox 360", "Arcade", "Xbox Cl\xC3\xA1sico", "V\xC3\xAD" "deo y apps", "Emuladores", "Clima" };
-static const unsigned char s_dockIcons[DOCK_COUNT] = { 0, UI_ICON_CONTROLS, UI_ICON_PLAY, UI_ICON_SCREEN, UI_ICON_SYSTEM, 0 };
-static const int s_dockTabs[DOCK_COUNT] = { TAB_360, TAB_ARCADE, TAB_XBOX, TAB_HOMEBREW, TAB_EMU, -1 };
+enum { DOCK_360 = 0, DOCK_ARCADE, DOCK_XBOX, DOCK_APPS, DOCK_EMU, DOCK_WEATHER, DOCK_MEDIA, DOCK_CHAT, DOCK_COUNT };
+static const char *const s_dockNames[DOCK_COUNT] = { "Xbox 360", "Arcade", "Xbox Cl\xC3\xA1sico", "V\xC3\xAD" "deo y apps", "Emuladores", "Clima", "LAIKA Media", "Chat general" };
+static const unsigned char s_dockIcons[DOCK_COUNT] = { 0, UI_ICON_CONTROLS, UI_ICON_PLAY, UI_ICON_SCREEN, UI_ICON_SYSTEM, 0, UI_ICON_PLAY, UI_ICON_CHAT };
+static const int s_dockTabs[DOCK_COUNT] = { TAB_360, TAB_ARCADE, TAB_XBOX, TAB_HOMEBREW, TAB_EMU, -1, -1, -1 };
 static int s_homeSel;
 static int s_settingsBack = SCR_HOME, s_toolBack = SCR_HOME, s_detBack = SCR_LIBRARY;   // where Ajustes, and the tools opened from it, go back to
+static int s_filesBack = SCR_HOME;
+static int s_chatBack = SCR_HOME;   // the chat's own way back while its profile is being linked
+static int s_hubBack = SCR_HOME, s_filesFromHub;   // the file manager opened from Ver y escuchar: its way back kept   // the file manager's own way back, while a video of it plays
 
 // The game played last (the home's picture and "Seguir jugando"); NULL when none was played from LAUNCH.
 static Game *home_game(void)
@@ -4094,10 +4129,22 @@ static int home_details(Game *g)
     return SCR_DETAILS;
 }
 
-// A section chosen: its tab of the library, or Clima (its screen, B back to the home).
+// A section chosen: its tab of the library, or Clima or Radio (their screens, B back to the home).
 static int home_open_dock(int i)
 {
     if (s_dockTabs[i] >= 0) { home_open_tab(s_dockTabs[i]); return SCR_LIBRARY; }
+    if (i == DOCK_MEDIA)
+    {
+        HubScreenOpen();
+        s_toolBack = SCR_HOME;
+        return SCR_HUB;
+    }
+    if (i == DOCK_CHAT)
+    {
+        ChatScreenOpen();
+        s_toolBack = SCR_HOME;
+        return SCR_CHAT;
+    }
     WeatherScreenOpen();
     s_toolBack = SCR_HOME;
     return SCR_WEATHER;
@@ -4106,7 +4153,8 @@ static int home_open_dock(int i)
 static const char *const s_homeStyleNames[HOME_COUNT] = { "Saludo", "Reloj", "Lista", "Canales", "Mosaico" };
 static const D3DCOLOR s_dockCols[DOCK_COUNT] = {
     D3DCOLOR_ARGB(255, 34, 152, 72), D3DCOLOR_ARGB(255, 212, 52, 52), D3DCOLOR_ARGB(255, 72, 78, 98), D3DCOLOR_ARGB(255, 58, 104, 214),
-    D3DCOLOR_ARGB(255, 124, 74, 196), D3DCOLOR_ARGB(255, 18, 140, 170) };
+    D3DCOLOR_ARGB(255, 124, 74, 196), D3DCOLOR_ARGB(255, 18, 140, 170), D3DCOLOR_ARGB(255, 206, 62, 110),
+    D3DCOLOR_ARGB(255, 52, 70, 140) };
 
 // A dock section's symbol, `k` times its size, white when chosen (or `white`).
 static void dock_icon(int i, float cx, float cy, float k, int sel, int white)
@@ -4146,6 +4194,20 @@ static void dock_sub(int i, char *out, int size)
     {
         static WeatherCity wc[WEATHER_MAX_CITIES];
         if (WeatherGet(wc) && wc[0].ok) _snprintf(out, size - 1, "%s", wc[0].name);
+    }
+    else if (i == DOCK_MEDIA)
+    {
+        // the station playing, else what it is
+        RadioNow now;
+        RadioNowGet(&now);
+        if (now.state == RP_PLAYING || now.state == RP_CONNECTING) _snprintf(out, size - 1, "%s", now.st.name);
+        else _snprintf(out, size - 1, "%s", L("TV, radio y m\xC3\xA1s"));
+    }
+    else if (i == DOCK_CHAT)
+    {
+        // its newest message, else what it is
+        ChatLast(out, size);
+        if (!out[0]) _snprintf(out, size - 1, "%s", L("El de LAIKA 64"));
     }
     out[size - 1] = 0;
 }
@@ -4318,7 +4380,7 @@ static void home_draw_clock(void)
     // the sections: glass circles in a gentle arc, the chosen one lit in its colour
     for (i = 0; i < DOCK_COUNT; i++)
     {
-        const float off = i - (DOCK_COUNT - 1) * 0.5f, cx = UI_WIDTH * 0.5f + off * 150, cy = 440 + off * off * 6;
+        const float off = i - (DOCK_COUNT - 1) * 0.5f, cx = UI_WIDTH * 0.5f + off * 150, cy = 440 + off * off * 4;
         const int sel = i == s_homeSel;
         UiRoundRect(cx - 46, cy - 46, 92, 92, 46, UiAlpha(s_dockCols[i], sel ? 1.0f : 0.45f), UiAlpha(s_dockCols[i], sel ? 0.85f : 0.35f));
         if (!sel) UiRoundRing(cx - 46, cy - 46, 92, 92, 46, 1, D3DCOLOR_ARGB(60, 255, 255, 255));
@@ -4360,7 +4422,7 @@ static void home_draw_list(void)
     for (i = 0; i < DOCK_COUNT; i++)
     {
         const int sel = i == s_homeSel;
-        const float y = 150 + i * 76.0f;
+        const float y = 150 + i * 66.0f;
         if (sel)
         {
             float gx = 40, gy = y - 32, gw = 520, gh = 66;
@@ -4698,7 +4760,7 @@ static int s_tileSel;
 // The tiles where they are now; the count: the last game big, LAIKA Online, the sections (3 x 2).
 static int tiles_layout(HomeTile *t)
 {
-    const float rx = 796, rw = UI_WIDTH - 48 - rx, gap = 12, cw = (rw - gap * 2) / 3, ch = (294 - gap) / 2;
+    const float rx = 796, rw = UI_WIDTH - 48 - rx, gap = 12, cw = (rw - gap * 2) / 3, ch = (338 - gap * 2) / 3;
     Game *last = home_game();   // (the one the background shows)
     int idx[1], c = 0, k;
     if (last || tab_recent(TAB_ALL, idx, 1))
@@ -4707,12 +4769,14 @@ static int tiles_layout(HomeTile *t)
         t[c++] = h;
     }
     {
-        HomeTile h = { rx, 110, rw, 190, HT_ONLINE, 0 };
+        HomeTile h = { rx, 110, rw, 148, HT_ONLINE, 0 };
         t[c++] = h;
     }
     for (k = 0; k < DOCK_COUNT; k++)
     {
-        HomeTile h = { rx + (k % 3) * (cw + gap), 316 + (k / 3) * (ch + gap), cw, ch, HT_DOCK, k };
+        // (LAIKA Media and the chat share the third row, half of it each)
+        HomeTile h = { rx + (k % 3) * (cw + gap), 272 + (k / 3) * (ch + gap), cw, ch, HT_DOCK, k };
+        if (k >= 6) { h.w = (rw - gap) * 0.5f; h.x = rx + (k - 6) * (h.w + gap); }
         t[c++] = h;
     }
     return c;
@@ -4773,10 +4837,11 @@ static void home_draw_tiles(void)
             if (h.arg == DOCK_WEATHER && wxHave)
             {
                 // Clima's tile alive: the weather's picture and the temperature
-                WeatherIcon(wxc.code, wxc.isDay, h.x + h.w * 0.5f - 24, h.y + 50, 15, 1.0f);
-                WeatherTempDraw(UI_BOLD, 28, h.x + h.w * 0.5f + 2, h.y + 52, COL_TEXT, wxc.temp, UI_LEFT);
+                WeatherIcon(wxc.code, wxc.isDay, h.x + h.w * 0.5f - 24, h.y + 38, 15, 1.0f);
+                WeatherTempDraw(UI_BOLD, 28, h.x + h.w * 0.5f + 2, h.y + 40, COL_TEXT, wxc.temp, UI_LEFT);
             }
-            else dock_icon(h.arg, h.x + h.w * 0.5f, h.y + 52, 1.9f, 0, 1);
+            else if (h.w > h.h * 1.6f) dock_icon(h.arg, h.x + h.w - 44, h.y + h.h * 0.5f - 8, 1.7f, 0, 1);   // (Ver y escuchar, wide)
+            else dock_icon(h.arg, h.x + h.w * 0.5f, h.y + 40, 1.6f, 0, 1);
             UiText(UI_BOLD, 14, h.x + 12, h.y + h.h - 30, COL_TEXT, s_dockNames[h.arg], UI_LEFT);
             dock_sub(h.arg, text, sizeof(text));
             if (text[0]) UiText(UI_REGULAR, 11, h.x + 12, h.y + h.h - 12, D3DCOLOR_ARGB(240, 255, 255, 255), text, UI_LEFT);
@@ -4792,7 +4857,7 @@ static void home_draw_tiles(void)
             text[sizeof(text) - 1] = 0;
             UiCircle(h.x + 24, h.y + 52, 4, s_band.ok ? COL_GREEN : COL_DIM);
             UiText(UI_REGULAR, 12, h.x + 34, h.y + 52, COL_DIM, text, UI_LEFT);
-            for (u = 0; s_band.ok && u < s_band.users && u < 2; u++)
+            for (u = 0; s_band.ok && u < s_band.users && u < 2 && 92 + u * 50 + 20 < h.h; u++)
             {
                 const OnlineUser &ou = s_band.user[u];
                 const float uy = h.y + 92 + u * 50.0f;
@@ -5407,7 +5472,15 @@ static void boot_screen(IDirect3DDevice9 *dev)
 static void boot_fly_draw(void)
 {
     static float last;
-    const float now = UiTime(), q = (now - s_bootFlyAt) / 0.6f, e = boot_ease(q), a = 1 - boot_ease(q * 1.15f);
+    static int first = 1;
+    float now = UiTime();
+    if (first && s_bootFlying)
+    {
+        // its time from the home's first frame (whatever the start did between them, the flight is seen whole)
+        first = 0;
+        s_bootFlyAt = now;
+    }
+    const float q = (now - s_bootFlyAt) / 0.6f, e = boot_ease(q), a = 1 - boot_ease(q * 1.15f);
     const float th = HEADER_HEAD_H, tx = 48 + header_head_w() * 0.5f, ty = 39;
     float h, w;
     if (!s_bootFlying) return;
@@ -5651,6 +5724,7 @@ int __cdecl main()
     TexStart();
     FtpStart();
     OnlineStart();
+    ChatStart();   // (the home's section shows its last message)
     AccountStart();
     WeatherStart();
     UpdateCheckStart(H64_VERSION_STRING);   // GitHub's latest release, in the background
@@ -5659,13 +5733,21 @@ int __cdecl main()
     DiscStart();
     LibRequestScan(s_paths, s_games);   // new games found at every start, like Aurora
     boot_screen(dev);
+    TvGpuInit(dev);   // (LL_FFMPEG: the device shared with the video decoder from here on)
     UiInputInit(&in);   // (the start: boot_fly_draw takes the boot's dark away)
 
     for (;;)
     {
         WORD b = UiInputPoll(&in);
         Game *g;
-        apply_worker(dev);
+        OnlineSetWanted(screen == SCR_HOME || screen == SCR_ONLINE || screen == SCR_CHAT);
+        static DWORD drawnAt;
+        const int lean = UiDeviceLean();   // a video playing: the device the decoder's but to draw (see below)
+        if (!lean)
+        {
+            UiDeviceLock();   // (held for the whole frame, as before; a no-op unless a video just ended)
+            apply_worker(dev);
+        }
         disc_update();
         {
             char v[32];
@@ -5687,6 +5769,7 @@ int __cdecl main()
             static int scrapePaused;
             if (GetTickCount() - scrapeAt >= 500)
             {
+                xb_audio_music_hold(screen == SCR_RADIO || screen == SCR_TV || screen == SCR_HUB || RadioPlaying());
                 LibStatus ls;
                 scrapeAt = GetTickCount();
                 LibGetStatus(&ls);
@@ -5722,7 +5805,7 @@ int __cdecl main()
         {
             const Notice *n = notice_current();
             if (n && n->join) { if (!LaunchLaika64()) Toast("LAIKA 64 no est\xC3\xA1 en la biblioteca"); }
-            else if (screen == SCR_LIBRARY) { search_open(); screen = SCR_SEARCH; }
+            // (R3 no longer opens the search in the library: L3 + R3 is the screenshot; Buscar is in Ajustes > Herramientas)
             b &= ~XINPUT_GAMEPAD_RIGHT_THUMB;
         }
 
@@ -5739,7 +5822,7 @@ int __cdecl main()
                 }
             b = 0;
         }
-        else if (!s_saver) music_stick();
+        else if (!s_saver) music_stick(screen == SCR_RADIO || screen == SCR_TV || screen == SCR_HUB);
         if (disc_input(dev, b, &screen)) b = 0;
         if (s_quickOpen)
         {
@@ -5846,8 +5929,23 @@ int __cdecl main()
             if (scan_input(b)) screen = s_toolBack;
             break;
         case SCR_FILES:
-            if (FilesScreenInput(b)) screen = s_toolBack;
+        {
+            const int r = FilesScreenInput(b);
+            if (r == 1)
+            {
+                screen = s_toolBack;
+                if (screen == SCR_HUB && s_filesFromHub) { s_toolBack = s_hubBack; s_filesFromHub = 0; }   // (back to Ver y escuchar)
+            }
+            else if (r == 2)
+            {
+                // a video: Ver y escuchar's player, B back to the files (their own way back kept)
+                s_filesBack = s_toolBack;
+                s_toolBack = SCR_FILES;
+                HubWatchFile(FilesVideo());
+                screen = SCR_HUB;
+            }
             break;
+        }
         case SCR_SEARCH:
         {
             int r = search_input(b);
@@ -5878,6 +5976,48 @@ int __cdecl main()
         case SCR_WEATHER:
             if (WeatherScreenInput(b)) screen = s_toolBack;
             break;
+        case SCR_RADIO:
+            if (RadioScreenInput(b)) { HubScreenOpen(); screen = SCR_HUB; }
+            break;
+        case SCR_TV:
+            if (TvScreenInput(b)) { HubScreenOpen(); screen = SCR_HUB; }
+            break;
+        case SCR_CHAT:
+        {
+            const int r = ChatScreenInput(b);
+            if (r == CHAT_BACK) screen = s_toolBack;
+            else if (r == CHAT_LINK)
+            {
+                // the profile to link: LAIKA Online > Cuenta, B back to the chat (its own way back kept)
+                s_chatBack = s_toolBack;
+                s_toolBack = SCR_CHAT;
+                OnlineOpenAccount(0);
+                OnlineRefresh();
+                screen = SCR_ONLINE;
+            }
+            break;
+        }
+        case SCR_HUB:
+        {
+            const int r = HubScreenInput(b);
+            if (r == HUB_BACK)
+            {
+                screen = s_toolBack;
+                if (screen == SCR_FILES) s_toolBack = s_filesBack;
+            }
+            else if (r == HUB_TV) screen = SCR_TV;
+            else if (r == HUB_RADIO) screen = SCR_RADIO;
+            else if (r == HUB_FILES)
+            {
+                // "Mis archivos": the file manager, B back here (Ver y escuchar's own way back kept)
+                s_hubBack = s_toolBack;
+                s_toolBack = SCR_HUB;
+                s_filesFromHub = 1;
+                FilesScreenOpen();
+                screen = SCR_FILES;
+            }
+            break;
+        }
         case SCR_SYSTEM:
         {
             int r = SystemScreenInput(b);
@@ -5913,13 +6053,32 @@ int __cdecl main()
             break;
         }
         case SCR_ONLINE:
-            if (!OnlineScreenInput(b) && (b & XINPUT_GAMEPAD_B)) screen = s_toolBack;
+            if (!OnlineScreenInput(b) && (b & XINPUT_GAMEPAD_B))
+            {
+                screen = s_toolBack;
+                if (screen == SCR_CHAT) { ChatScreenOpen(); s_toolBack = s_chatBack; }   // (back from linking the profile)
+            }
             break;
         }
 
         // the cover flow glides to the selection
         s_pos += (s_sel - s_pos) * 0.22f;
         if (fabsf(s_sel - s_pos) < 0.002f) s_pos = (float)s_sel;
+        if (lean)
+        {
+            // a video: drawn at most every 30 ms (the device let go meanwhile: the decoder's GPU work goes there), then
+            // the device taken for the covers, the textures and the frame
+            if (GetTickCount() - drawnAt < 30) { Sleep(3); continue; }
+            UiDeviceLock();
+        }
+        drawnAt = GetTickCount();
+        {
+            // DIAG: the first frames after a video (a hang leaving one)
+            static int wasLean, after;
+            if (wasLean && !lean) after = 5;
+            wasLean = lean;
+            if (after > 0) { H64_DEBUG("[main] frame after the video (%d)", 6 - after); after--; }
+        }
         covers_update(dev);
         textures_take(dev);
         GameOptsUpdate();
@@ -5937,7 +6096,7 @@ int __cdecl main()
             if (cinema) cinema_back();
             UiZoomPush(1);
         }
-        if (screen != SCR_HOME && screen != SCR_SYSTEM)   // (Ajustes: its own logo and clock, as LAIKA 64's)
+        if (screen != SCR_HOME && screen != SCR_SYSTEM && !(screen == SCR_TV && TvScreenFull()) && !(screen == SCR_HUB && HubScreenFull()))   // (Ajustes: its own logo and clock, as LAIKA 64's; a channel full screen)
         {
             char where[64];
             _snprintf(where, sizeof(where) - 1, L("Biblioteca  " UI_CH_MIDDOT "  %s"), L(s_tabNames[s_tab]));
@@ -5959,9 +6118,13 @@ int __cdecl main()
         case SCR_TUALL: TuAllScreenDraw(); break;
         case SCR_CONTENT: ContentScreenDraw(); break;
         case SCR_WEATHER: WeatherScreenDraw(); break;
+        case SCR_RADIO: RadioScreenDraw(); break;
+        case SCR_TV: TvScreenDraw(); break;
+        case SCR_HUB: HubScreenDraw(); break;
+        case SCR_CHAT: ChatScreenDraw(); break;
         case SCR_SYSTEM: SystemScreenDraw(); break;
         }
-        if (screen == SCR_HOME || screen == SCR_LIBRARY || screen == SCR_MENU || screen == SCR_DETAILS) draw_notice();
+        draw_notice();   // (every screen: Ajustes, Radio, TV, a video full screen too)
         draw_disc_pop();
         quick_draw();
         music_bars();

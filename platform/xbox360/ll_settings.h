@@ -66,6 +66,9 @@ struct Settings
     int wallOn, wallFit, wallSecs, wallTrans, wallShuffle, wallDim;
     char wallFile[128];
     int musicOrder;         // XB_MUSIC_ORDER / _RANDOM / _TRACK: the music's order (kept while it is off)
+    int mediaVolume;        // TV's and Radio's volume (LB/RB there), apart from the music's
+    int contentLang;        // LANG_*: the language of what Ver y escuchar offers first (-1: the interface's)
+    int videoFit;           // a film full screen (Y changes it): 0 fitted, 1 filling the screen (cut), 2 stretched, 3 zoomed (4:3 in 16:9)
 };
 
 enum { VIEW_CAROUSEL = 0, VIEW_GRID, VIEW_LIST, VIEW_SPOTLIGHT, VIEW_SHELF, VIEW_ROWS, VIEW_MOSAIC, VIEW_CINEMA, VIEW_WHEEL,

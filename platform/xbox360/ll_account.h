@@ -46,6 +46,7 @@ void AccountCopiesScan(void);     // looked for again, on a thread (the country 
 int AccountCopiesScanning(void);
 int AccountCopies(AccountCopy *out, int max);
 void AccountCountry(char *out, int size);   // "" until known
+void AccountCountryAsk(void);               // asked of the server once, on a thread (the radio's country)
 void AccountLinkCopy(int i);      // LAIKA Launch linked with copy i's profile (as AccountLinkLocal)
 // Copying one copy's profile to others (mask: bit i, copy i; the one replaced kept as online.txt.bak), or a new
 // profile registered from here (written into the copies of the mask, LAIKA Launch linked to it when `link`).

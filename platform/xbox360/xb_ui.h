@@ -50,6 +50,14 @@ void UiEnd(void);
 // Shows a menu's frame on the TV's next refresh (V-Sync: no tearing while the covers move), the device's
 // present interval put back after it (a game's own V-Sync setting untouched), at most about 60 a second.
 void UiPresent(IDirect3DDevice9 *dev);
+// A device shared with other threads (LAIKA Launch's video decoder): the main loop holds it (UiDeviceLock once), and
+// UiPresent lets it go during its pause before Present. NULL: not shared.
+void UiSetDeviceLock(void (*lock)(void), void (*unlock)(void));
+// While `relaxed` says 1 (a video playing: nothing else makes textures then) the device is held only from UiBegin to
+// Present.
+void UiSetDeviceRelaxed(int (*relaxed)(void));
+int UiDeviceLean(void);   // 1 while `relaxed` says so: the main loop takes the device (UiDeviceLock) only to draw
+void UiDeviceLock(void);
 // Seconds since the first UI call (animations).
 float UiTime(void);
 // The menus' font (Settings > Interface > Font): 0 Inter, then the others of
@@ -153,6 +161,9 @@ int UiImageSize(const unsigned char *enc, long size, int *w, int *h);
 // Draws the whole picture stretched over (x, y, w, h), corners rounded by `r`,
 // tinted by `color` (white: as it is; its alpha fades the picture).
 void UiImage(IDirect3DTexture9 *tex, float x, float y, float w, float h, float r, D3DCOLOR color);
+// LAIKA Launch: a video picture as its three planes (L8 textures: Y, then U and V at half size), made RGB by the GPU
+// (BT.601, video levels), filling the box.
+void UiImageYuv(IDirect3DTexture9 *y, IDirect3DTexture9 *u, IDirect3DTexture9 *v, float x, float y0, float w, float h, D3DCOLOR color);
 // The same filling the box at its own proportions: a picture of imgW x imgH cut to the box's shape (its
 // middle kept), corners rounded by `r` (a video over a cover of another shape).
 void UiImageFill(IDirect3DTexture9 *tex, float x, float y, float w, float h, float r, float imgW, float imgH, D3DCOLOR color);

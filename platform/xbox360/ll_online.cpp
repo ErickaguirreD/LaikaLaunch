@@ -7,14 +7,18 @@
 #include "../../core/common/h64_log.h"
 #include "ll_online.h"
 #include "ll_account.h"
+#include "ll_radio.h"
+#include "ll_tvplay.h"
 #include "xb_net.h"
 
 #define SERVER "laika64.laikaemu.workers.dev"
 #define POLL_MS 30000
-#define PRESENCE_MS 120000   // the linked account told to the server this often (with the list): online in LAIKA 64
+#define PRESENCE_MS 240000   // the linked account told to the server this often (with the list): online in LAIKA 64
+                             // (the server counts 5 minutes as online)
 
 static CRITICAL_SECTION s_lock;
 static HANDLE s_wake;
+static volatile int s_wanted;   // a screen showing the list (OnlineSetWanted)
 static OnlineState s_state;
 
 static void copy_field(char *dst, const char *src, size_t size)
@@ -79,6 +83,13 @@ static void parse(char *body, OnlineState *st)
             copy_field(r->name, f[6], sizeof(r->name));
             r->locked = atoi(f[7]);
         }
+        else if (!strcmp(f[0], "C") && n >= 5)
+        {
+            st->chatId = atoi(f[1]);
+            copy_field(st->chatTag, f[2], sizeof(st->chatTag));
+            st->chatAvatar = atoi(f[3]);
+            copy_field(st->chatText, f[4], sizeof(st->chatText));
+        }
         else if (!strcmp(f[0], "G") && n >= 4 && st->games < ONLINE_MAX_ROOMS)
         {
             OnlineGame *g = &st->game[st->games++];
@@ -130,7 +141,9 @@ static DWORD WINAPI online_thread(LPVOID)
             else H64_INFO("[online] /v1/launch: HTTP %d", status);
             free(body);
         }
-        WaitForSingleObject(s_wake, POLL_MS);
+        // how often: every 30 s with a screen that shows it (the home, LAIKA Online, the chat), every 2 minutes while a
+        // video, TV or the radio plays (hours of it), else every 4 minutes - for the notices, and the account kept online
+        WaitForSingleObject(s_wake, s_wanted ? POLL_MS : TvState() == TV_PLAYING || RadioPlaying() ? 120000 : PRESENCE_MS);
     }
 }
 
@@ -149,6 +162,14 @@ void OnlineStart(void)
 }
 
 void OnlineRefresh(void) { SetEvent(s_wake); }
+
+void OnlineSetWanted(int on)
+{
+    static DWORD askedAt;
+    if (on && !s_wanted && GetTickCount() - askedAt > POLL_MS) SetEvent(s_wake);   // (shown again: fresh at once)
+    if (on) askedAt = GetTickCount();
+    s_wanted = on;
+}
 
 void OnlineGet(OnlineState *out)
 {

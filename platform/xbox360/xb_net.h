@@ -64,6 +64,23 @@ int NetClockOffsetDays(void);
 // For the plain sockets of the online play (xb_online.cpp); blocks like the rest (DNS).
 int NetResolve(const char *host, unsigned long *ipv4);
 
+// ---- A stream read as it comes, for LAIKA Launch's radio: http:// or https:// on any port, redirects followed ----
+// Opening blocks (DNS, connection, TLS, the answer's headers); 10 s time-outs on each read after.
+struct NetStreamInfo
+{
+    int status;        // the answer (200), or what refused it
+    int metaint;       // ICY: bytes of sound between the songs' names (0: none sent)
+    char type[48];     // Content-Type ("audio/mpeg")
+    char name[96];     // icy-name, the station's own
+    char url[4096];    // where it was found, after the redirects (the base of a playlist's relative addresses)
+    long long total;   // the whole file's size (Content-Range's or Content-Length; 0 unknown)
+};
+struct NetStream;
+NetStream *NetStreamOpen(const char *url, NetStreamInfo *info, long long from = -1);   // NULL when it could not be opened
+// (from >= 0: the file from that byte on - a Range request, a film's player going to a time)
+int NetStreamRead(NetStream *ns, void *buf, int len);              // the bytes read, -1 when it is over
+void NetStreamClose(NetStream *ns);
+
 // ---- WebSocket over TLS (wss://host/path), for the online play's rooms and their games ----
 // Opening blocks (DNS, connection, TLS, the upgrade); after that nothing waits unless asked to.
 // Messages are small (up to 1024 bytes sent, 4096 received).

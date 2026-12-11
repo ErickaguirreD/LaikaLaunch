@@ -11,3 +11,4 @@ release/
 proto_*
 upload_console.ps1
 iniciar claude.bat
+third_party/x360ffmpeg/build/

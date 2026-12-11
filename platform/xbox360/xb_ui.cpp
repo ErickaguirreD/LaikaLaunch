@@ -296,6 +296,7 @@ static int s_bbW = UI_WIDTH, s_bbH = UI_HEIGHT;   // the back buffer's pixels (U
 void UiBegin(IDirect3DDevice9 *dev)
 {
     D3DVIEWPORT9 vp;
+    UiDeviceLock();   // (a shared device let go after the last Present: held again to draw)
     if (!s_ready) s_ready = init_resources(dev);
     s_dev = s_ready > 0 ? dev : NULL;
     s_quads = 0;
@@ -353,13 +354,41 @@ static unsigned s_uiFrames;   // UiEnd calls so far (UiFrameCount)
 
 unsigned UiFrameCount(void) { return s_uiFrames; }
 
+static void (*s_devLock)(void), (*s_devUnlock)(void);
+static int (*s_devRelaxed)(void);
+static int s_devHeld;   // the main loop holds the shared device now
+volatile DWORD g_uiDevWaitMs;   // DIAG: ms the main loop waited for the shared device
+
+void UiSetDeviceLock(void (*lock)(void), void (*unlock)(void))
+{
+    s_devLock = lock;
+    s_devUnlock = unlock;
+}
+
+void UiDeviceLock(void)
+{
+    if (s_devLock && !s_devHeld) { s_devLock(); s_devHeld = 1; }
+}
+
+void UiSetDeviceRelaxed(int (*relaxed)(void)) { s_devRelaxed = relaxed; }
+int UiDeviceLean(void) { return s_devRelaxed && s_devLock && s_devRelaxed(); }
+
 void UiPresent(IDirect3DDevice9 *dev)
 {
     static DWORD last;
     DWORD was = D3DPRESENT_INTERVAL_IMMEDIATE, now = GetTickCount(), spent = now - last;
     // A frame made quicker than ~9 ms waits the rest here; the refresh does the rest of the pacing. (14 ms left too
     // little room: a Sleep running a little long, plus the GPU's work, missed the refresh - a frame shown twice.)
+    // A shared device is let go meanwhile (the video decoder's GPU work goes in this pause).
+    if (s_devUnlock && s_devHeld) { s_devUnlock(); s_devHeld = 0; }
     if (spent < 9) Sleep(9 - spent);
+    else if (s_devUnlock) Sleep(1);
+    if (s_devLock)
+    {
+        const DWORD t0 = GetTickCount();
+        UiDeviceLock();
+        g_uiDevWaitMs += GetTickCount() - t0;   // DIAG
+    }
     if (dev)
     {
         dev->GetRenderState(D3DRS_PRESENTINTERVAL, &was);
@@ -367,6 +396,8 @@ void UiPresent(IDirect3DDevice9 *dev)
         dev->Present(NULL, NULL, NULL, NULL);
         dev->SetRenderState(D3DRS_PRESENTINTERVAL, was);
     }
+    // a video playing: the device let go until the next UiBegin (after the last call on it above)
+    if (s_devRelaxed && s_devHeld && s_devRelaxed()) { s_devUnlock(); s_devHeld = 0; }
     last = GetTickCount();
 }
 
@@ -1614,6 +1645,57 @@ void UiImage(IDirect3DTexture9 *tex, float x, float y, float w, float h, float r
     quad(x - pad, y - pad, x + w + pad, y + h + pad, -hw - pad, -hh - pad, hw + pad, hh + pad, 2.0f, 0.0f, p, color, color);
     flush();
     s_dev->SetTexture(1, s_atlas);
+}
+
+// The video's own pixel shader (made the first time): the planes on units 1 to 3, the box's local coordinates in
+// t.xy (as the pictures': -p.xy .. p.xy).
+static const char s_yuvPs[] =
+    "sampler ty : register(s1);\n"
+    "sampler tu : register(s2);\n"
+    "sampler tv : register(s3);\n"
+    "float4 main(float4 col : COLOR0, float4 t : TEXCOORD0, float4 p : TEXCOORD1) : COLOR\n"
+    "{\n"
+    "  float2 uv = t.xy / (2.0 * p.xy) + 0.5;\n"
+    "  float y = (tex2D(ty, uv).x - 0.0627) * 1.164;\n"
+    "  float u = tex2D(tu, uv).x - 0.502, v = tex2D(tv, uv).x - 0.502;\n"
+    "  float3 c = saturate(float3(y + 1.596 * v, y - 0.392 * u - 0.813 * v, y + 2.017 * u));\n"
+    "  return float4(col.rgb * c, col.a);\n"
+    "}\n";
+static IDirect3DPixelShader9 *s_yuvShader;
+static int s_yuvTried;
+
+void UiImageYuv(IDirect3DTexture9 *ty, IDirect3DTexture9 *tu, IDirect3DTexture9 *tv, float x, float y, float w, float h, D3DCOLOR color)
+{
+    float p[4], hw = w * 0.5f, hh = h * 0.5f;
+    DWORD k;
+    if (!s_dev || !ty || !tu || !tv || w <= 0 || h <= 0) return;
+    if (!s_yuvTried)
+    {
+        LPD3DXBUFFER code = compile(s_yuvPs, "ps_3_0");
+        s_yuvTried = 1;
+        if (code) { s_dev->CreatePixelShader((const DWORD *)code->GetBufferPointer(), &s_yuvShader); code->Release(); }
+    }
+    if (!s_yuvShader) return;
+    flush();
+    s_dev->SetPixelShader(s_yuvShader);
+    s_dev->SetTexture(1, ty);
+    s_dev->SetTexture(2, tu);
+    s_dev->SetTexture(3, tv);
+    for (k = 2; k < 4; k++)
+    {
+        s_dev->SetSamplerState(k, D3DSAMP_ADDRESSU, D3DTADDRESS_CLAMP);
+        s_dev->SetSamplerState(k, D3DSAMP_ADDRESSV, D3DTADDRESS_CLAMP);
+        s_dev->SetSamplerState(k, D3DSAMP_MINFILTER, D3DTEXF_LINEAR);
+        s_dev->SetSamplerState(k, D3DSAMP_MAGFILTER, D3DTEXF_LINEAR);
+        s_dev->SetSamplerState(k, D3DSAMP_MIPFILTER, D3DTEXF_NONE);
+    }
+    p[0] = hw; p[1] = hh; p[2] = 0; p[3] = 1.0f;
+    quad(x, y, x + w, y + h, -hw, -hh, hw, hh, 2.0f, 0.0f, p, color, color);
+    flush();
+    s_dev->SetTexture(2, NULL);
+    s_dev->SetTexture(3, NULL);
+    s_dev->SetTexture(1, s_atlas);
+    s_dev->SetPixelShader(s_ps);
 }
 
 void UiImageFill(IDirect3DTexture9 *tex, float x, float y, float w, float h, float r, float imgW, float imgH, D3DCOLOR color)

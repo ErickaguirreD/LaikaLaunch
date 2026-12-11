@@ -1,4 +1,4 @@
-<?xml version="1.0" encoding="utf-8"?>
+﻿<?xml version="1.0" encoding="utf-8"?>
 <Project DefaultTargets="Build" ToolsVersion="4.0" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
   <!-- LAIKA Launch, Xbox 360 dashboard (Visual Studio 2010 + Xbox 360 SDK).
        Outputs go to platform\xbox360\<Configuration>\. -->
@@ -91,6 +91,33 @@
     <ClCompile Include="ll_tu.cpp" />
     <ClCompile Include="ll_screens2.cpp" />
     <ClCompile Include="ll_weather.cpp" />
+    <ClCompile Include="ll_radio.cpp" />
+    <ClCompile Include="ll_radioscr.cpp" />
+    <!-- LL_FFMPEG (ll_tvplay.h): FFmpeg 1.2 + x360hw (third_party/x360ffmpeg, LGPL-2.1), its headers here -->
+    <ClCompile Include="ll_tvplay.cpp">
+      <AdditionalIncludeDirectories>..\..\third_party\x360ffmpeg\ffmpeg;..\..\third_party\x360ffmpeg\ffmpeg\vcproj\external\include;..\..\third_party\x360ffmpeg\ffmpeg\xbox;..\..\third_party\x360ffmpeg\src;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <PreprocessorDefinitions>__STDC_CONSTANT_MACROS;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+    </ClCompile>
+    <ClCompile Include="ll_tvscr.cpp" />
+    <ClCompile Include="ll_hub.cpp" />
+    <ClCompile Include="ll_films.cpp" />
+    <ClCompile Include="ll_chat.cpp" />
+    <!-- OpenH264 2.6.0 decoder (BSD 2-clause): the TV's H.264, read by ll_tvplay.cpp (as LAIKA 64's preview videos);
+         its portable C++ paths only, one thread; xbox\windows.h stands in for <windows.h>. -->
+    <ClCompile Include="..\..\third_party\openh264\codec\common\src\*.cpp;..\..\third_party\openh264\codec\decoder\core\src\*.cpp;..\..\third_party\openh264\codec\decoder\plus\src\*.cpp">
+      <WarningLevel>TurnOffAllWarnings</WarningLevel>
+      <AdditionalIncludeDirectories>..\..\third_party\openh264\xbox;..\..\third_party\openh264\codec\api\wels;..\..\third_party\openh264\codec\common\inc;..\..\third_party\openh264\codec\decoder\core\inc;..\..\third_party\openh264\codec\decoder\plus\inc;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+    </ClCompile>
+    <!-- FAAD2 2.11.4 (GPLv2 or later): the TV's AAC sound, floating point; compiled as C++ (its C99 declarations
+         after statements are not C89, the only C this compiler has). -->
+    <ClCompile Include="..\..\third_party\faad2\libfaad\*.c">
+      <CompileAs>CompileAsCpp</CompileAs>
+      <WarningLevel>TurnOffAllWarnings</WarningLevel>
+      <AdditionalIncludeDirectories>..\..\third_party\faad2\include;..\..\third_party\faad2\libfaad;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <PreprocessorDefinitions>PACKAGE_VERSION="2.11.4";%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <!-- Its own object folder: decoder.c and error.c share their names with OpenH264's files. -->
+      <ObjectFileName>$(IntDir)faad2\</ObjectFileName>
+    </ClCompile>
     <ClCompile Include="ll_avatars.cpp" />
     <ClCompile Include="ll_update.cpp" />
     <ClCompile Include="ll_backup.cpp" />

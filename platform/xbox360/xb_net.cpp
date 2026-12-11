@@ -101,15 +101,24 @@ static void na_end_cert(const br_x509_class **ctx)
     const br_x509_class **in = ((NoAnchor *)ctx)->inner;
     (*in)->end_cert(in);
 }
+// No anchors to trust: a chain is not checked up to one, so neither is a chain whose links do not match (LAIKA
+// Launch: some servers of a CDN - Pluto TV's - send the wrong intermediate now and then). The server's own key is
+// the first certificate's, taken (and its name checked) before the links are.
 static unsigned na_end_chain(const br_x509_class **ctx)
 {
     const br_x509_class **in = ((NoAnchor *)ctx)->inner;
     unsigned r = (*in)->end_chain(in);
-    return r == BR_ERR_X509_NOT_TRUSTED ? 0 : r;
+    return r == BR_ERR_X509_NOT_TRUSTED || r == BR_ERR_X509_DN_MISMATCH ? 0 : r;
 }
 static const br_x509_pkey *na_get_pkey(const br_x509_class *const *ctx, unsigned *usages)
 {
     const br_x509_class **in = ((NoAnchor *)ctx)->inner;
+    br_x509_minimal_context *xc = (br_x509_minimal_context *)(void *)in;
+    if (xc->err == BR_ERR_X509_DN_MISMATCH && xc->pkey.key_type)
+    {
+        if (usages) *usages = xc->key_usages;
+        return &xc->pkey;
+    }
     return (*in)->get_pkey(in, usages);
 }
 static const br_x509_class s_noAnchorVtable = {
@@ -232,8 +241,14 @@ static void ssl_time(uint32_t *days, uint32_t *secs)
 static int resolve(const char *host, IN_ADDR *addr)
 {
     XNDNS *dns = NULL;
-    WSAEVENT ev = WSACreateEvent();
+    WSAEVENT ev;
     int ok = 0;
+    {
+        // a dotted address as it is (asked of the DNS it is not found)
+        const unsigned long ip = inet_addr(host);
+        if (ip != INADDR_NONE && host[0] >= '0' && host[0] <= '9') { addr->s_addr = ip; return 1; }
+    }
+    ev = WSACreateEvent();
     if (ev == WSA_INVALID_EVENT) return 0;
     if (XNetDnsLookup(host, ev, &dns) == 0 && dns)
     {
@@ -534,7 +549,7 @@ int NetGetPlain(const char *host, const char *path, u8 **body, u32 *len, u32 max
     return status;
 }
 
-static int connect_tls(const char *host, SOCKET *ps, NetTls **pt)
+static int connect_tls(const char *host, SOCKET *ps, NetTls **pt, int port = 443)
 {
     NetTls *t;
     IN_ADDR ip;
@@ -565,7 +580,7 @@ static int connect_tls(const char *host, SOCKET *ps, NetTls **pt)
             H64_INFO("[net] receive window %d KB", got >> 10);
         }
     }
-    if (!connect_timed(s, ip, host))
+    if (!connect_timed(s, ip, host, port))
     {
         closesocket(s);
         return 0;
@@ -942,6 +957,211 @@ static int net_get(const char *host, const char *path, int follow, u8 **body, u3
     free(curPath);
     free(loc);
     return status;
+}
+
+// ---- A stream read as it comes (LAIKA Launch's radio) ----
+struct NetStream
+{
+    HANDLE file;            // a console path's file (not INVALID_HANDLE_VALUE / NULL): read instead of a socket
+    SOCKET s;
+    NetTls *t;              // NULL: plain HTTP
+    char head[NET_HEAD_MAX + 1];
+    int pend, pendAt;       // the body's bytes that came with the headers (in head), not read yet
+};
+
+// "http(s)://host[:port]/path" in its parts: 1 when it is one.
+static int url_parts(const char *url, int *tls, char *host, int hostSize, int *port, char *path, int pathSize)
+{
+    const char *h, *e, *c;
+    int n;
+    if (!_strnicmp(url, "https://", 8)) { *tls = 1; h = url + 8; *port = 443; }
+    else if (!_strnicmp(url, "http://", 7)) { *tls = 0; h = url + 7; *port = 80; }
+    else return 0;
+    e = h + strcspn(h, "/?#");
+    c = (const char *)memchr(h, ':', e - h);
+    n = (int)((c ? c : e) - h);
+    if (n <= 0 || n >= hostSize) return 0;
+    memcpy(host, h, n);
+    host[n] = 0;
+    if (c) *port = atoi(c + 1);
+    if (*port <= 0 || *port > 65535) return 0;
+    _snprintf(path, pathSize - 1, "%s%s", *e == '/' ? "" : "/", e);
+    path[pathSize - 1] = 0;
+    { char *hash = strchr(path, '#'); if (hash) *hash = 0; }
+    return 1;
+}
+
+static int stream_raw_read(NetStream *ns, void *buf, int len)
+{
+    int r;
+    if (ns->t) r = br_sslio_read(&ns->t->ioc, buf, len);
+    else r = recv(ns->s, (char *)buf, len, 0);
+    return r > 0 ? r : -1;
+}
+
+static void stream_drop(NetStream *ns)
+{
+    if (ns->s != INVALID_SOCKET) closesocket(ns->s);
+    free(ns->t);
+    ns->s = INVALID_SOCKET;
+    ns->t = NULL;
+}
+
+NetStream *NetStreamOpen(const char *url, NetStreamInfo *info, long long from)
+{
+    NetStream *ns;
+    char host[128], path[4096], where[4096], *req;
+    int tls, port, hops, hlen = 0, n, r;
+    memset(info, 0, sizeof(*info));
+    ns = (NetStream *)calloc(1, sizeof(NetStream));
+    req = (char *)malloc(5120);
+    if (!ns || !req) { free(ns); free(req); return NULL; }
+    ns->s = INVALID_SOCKET;
+    if (strstr(url, ":\\") && _strnicmp(url, "http", 4))
+    {
+        // a file on the console ("Hdd1:\...", "Usb0:\..."): read from `from` on
+        LARGE_INTEGER size, at;
+        free(req);
+        ns->file = CreateFile(url, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN, NULL);
+        if (ns->file == INVALID_HANDLE_VALUE) { free(ns); return NULL; }
+        GetFileSizeEx(ns->file, &size);
+        at.QuadPart = from > 0 ? from : 0;
+        SetFilePointerEx(ns->file, at, NULL, FILE_BEGIN);
+        info->status = from >= 0 ? 206 : 200;
+        info->total = size.QuadPart;
+        strncpy(info->url, url, sizeof(info->url) - 1);
+        strcpy(info->type, "video/mp4");
+        return ns;
+    }
+    strncpy(where, url, sizeof(where) - 1);
+    where[sizeof(where) - 1] = 0;
+    for (hops = 0; hops < 5; hops++)
+    {
+        if (!url_parts(where, &tls, host, sizeof(host), &port, path, sizeof(path))) break;
+        if (tls)
+        {
+            if (!connect_tls(host, &ns->s, &ns->t, port)) { ns->s = INVALID_SOCKET; ns->t = NULL; break; }
+            br_sslio_init(&ns->t->ioc, &ns->t->sc.eng, sock_read, &ns->s, sock_write, &ns->s);
+        }
+        else
+        {
+            IN_ADDR ip;
+            BOOL one = TRUE;
+            DWORD timeout = NET_TIMEOUT_MS;
+            if (!resolve(host, &ip)) { H64_INFO("[net] stream: cannot resolve %s", host); break; }
+            ns->s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+            if (ns->s == INVALID_SOCKET) break;
+            setsockopt(ns->s, SOL_SOCKET, SO_MARKINSECURE, (const char *)&one, sizeof(one));
+            setsockopt(ns->s, SOL_SOCKET, SO_RCVTIMEO, (const char *)&timeout, sizeof(timeout));
+            setsockopt(ns->s, SOL_SOCKET, SO_SNDTIMEO, (const char *)&timeout, sizeof(timeout));
+            if (!connect_timed(ns->s, ip, host, port)) { stream_drop(ns); break; }
+        }
+        // HTTP/1.0 (no chunks: the body is what comes until it closes); Icy-MetaData asks for the songs' names
+        if (port == (tls ? 443 : 80)) _snprintf(req, 5119, "GET %s HTTP/1.0\r\nHost: %s\r\n", path, host);
+        else _snprintf(req, 5119, "GET %s HTTP/1.0\r\nHost: %s:%d\r\n", path, host, port);
+        req[5119] = 0;
+        if (from >= 0)
+        {
+            char range[64];
+            _snprintf(range, sizeof(range) - 1, "Range: bytes=%I64d-\r\n", from);
+            range[sizeof(range) - 1] = 0;
+            strncat(req, range, 5119 - strlen(req));
+        }
+        strncat(req, "User-Agent: LAIKALaunch/" H64_VERSION_STRING "\r\nAccept: */*\r\nIcy-MetaData: 1\r\nConnection: close\r\n\r\n", 5119 - strlen(req));
+        if (tls) r = br_sslio_write_all(&ns->t->ioc, req, strlen(req)) == 0 && br_sslio_flush(&ns->t->ioc) == 0;
+        else r = send(ns->s, req, (int)strlen(req), 0) == (int)strlen(req);
+        hlen = 0;
+        n = 0;
+        while (r && n < NET_HEAD_MAX)
+        {
+            char *e;
+            const int got = stream_raw_read(ns, ns->head + n, NET_HEAD_MAX - n);
+            if (got <= 0) break;
+            n += got;
+            ns->head[n] = 0;
+            if ((e = strstr(ns->head, "\r\n\r\n")) != NULL) { hlen = (int)(e - ns->head) + 4; break; }
+        }
+        if (!hlen)
+        {
+            // why (the TLS engine's error: 0 none, the connection closed; see bearssl_ssl.h BR_ERR_*), what came
+            H64_INFO("[net] stream %s: no answer (TLS %d, %d bytes, sent %d)", host, ns->t ? br_ssl_engine_last_error(&ns->t->sc.eng) : -1, n, r);
+            stream_drop(ns);
+            break;
+        }
+        ns->head[hlen - 2] = 0;
+        // "HTTP/1.x 200" or SHOUTcast's "ICY 200 OK"
+        info->status = !strncmp(ns->head, "ICY ", 4) ? atoi(ns->head + 4) : !strncmp(ns->head, "HTTP/1.", 7) ? atoi(ns->head + 9) : 0;
+        if (info->status >= 300 && info->status < 400)
+        {
+            int vn;
+            const char *v = header(ns->head, "location", &vn);
+            stream_drop(ns);
+            if (!v || vn <= 0 || vn >= (int)sizeof(where)) break;
+            if (*v == '/')
+            {
+                char rel[4096];
+                memcpy(rel, v, vn);
+                rel[vn] = 0;
+                _snprintf(where, sizeof(where) - 1, "%s://%s:%d%s", tls ? "https" : "http", host, port, rel);
+            }
+            else { memcpy(where, v, vn); where[vn] = 0; }
+            continue;
+        }
+        if (info->status != 200 && !(info->status == 206 && from >= 0)) { H64_INFO("[net] stream %s: HTTP %d", host, info->status); stream_drop(ns); break; }
+        {
+            // the whole size: "Content-Range: bytes a-b/total", else the length of an answer from the start
+            int vn;
+            const char *v = header(ns->head, "content-range", &vn);
+            const char *slash = v ? (const char *)memchr(v, '/', vn) : NULL;
+            if (slash) info->total = _atoi64(slash + 1);
+            else if ((v = header(ns->head, "content-length", &vn)) != NULL && from <= 0) info->total = _atoi64(v);
+        }
+        {
+            int vn;
+            const char *v = header(ns->head, "icy-metaint", &vn);
+            if (v) info->metaint = atoi(v);
+            v = header(ns->head, "content-type", &vn);
+            if (v) { if (vn >= (int)sizeof(info->type)) vn = sizeof(info->type) - 1; memcpy(info->type, v, vn); info->type[vn] = 0; }
+            v = header(ns->head, "icy-name", &vn);
+            if (v) { if (vn >= (int)sizeof(info->name)) vn = sizeof(info->name) - 1; memcpy(info->name, v, vn); info->name[vn] = 0; }
+        }
+        strncpy(info->url, where, sizeof(info->url) - 1);
+        info->url[sizeof(info->url) - 1] = 0;
+        ns->pendAt = hlen;
+        ns->pend = n - hlen;
+        free(req);
+        return ns;
+    }
+    free(req);
+    stream_drop(ns);
+    free(ns);
+    return NULL;
+}
+
+int NetStreamRead(NetStream *ns, void *buf, int len)
+{
+    if (ns->file)
+    {
+        DWORD got = 0;
+        return ReadFile(ns->file, buf, (DWORD)len, &got, NULL) ? (int)got : -1;
+    }
+    if (ns->pend > 0)
+    {
+        const int k = ns->pend < len ? ns->pend : len;
+        memcpy(buf, ns->head + ns->pendAt, k);
+        ns->pendAt += k;
+        ns->pend -= k;
+        return k;
+    }
+    return stream_raw_read(ns, buf, len);
+}
+
+void NetStreamClose(NetStream *ns)
+{
+    if (!ns) return;
+    if (ns->file) { CloseHandle(ns->file); free(ns); return; }
+    stream_drop(ns);
+    free(ns);
 }
 
 // ---- WebSocket over TLS (wss://host/path): the online play's rooms and their games ----

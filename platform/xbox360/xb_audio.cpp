@@ -61,12 +61,14 @@ static float s_musicVolume = 1.0f;  // reapplied to each new music voice (music_
 static float s_sfxVolume = 1.0f;    // the interface sounds (xb_audio_ui_sound)
 static int s_mono;                  // Settings > Sound > Audio output: mono
 static volatile LONG s_musicDuck;   // a preview video's sound plays: the music is silent meanwhile
+static volatile LONG s_musicHold;   // LAIKA Launch: the radio's screen is open (or a station plays): silent too
 static int s_musicPaused;           // xb_audio_music_pause (under the music's lock)
 
 // The music and a preview's sound cross-fade (MUSIC_FADE_MS each way) instead of one cutting the other: how far the
 // music has gone down (0 playing, 1 silent) and how far a preview's sound has come up (music_thread moves both).
 #define MUSIC_FADE_MS 1200.0f
 static float s_duckLevel, s_pvLevel;
+static float s_pvVolume = 0.8f;   // LAIKA Launch: the preview voice's own volume (TV, Radio)
 static float music_gain(void) { return s_musicVolume * (1.0f - s_duckLevel); }
 
 // A stereo voice's way to the speakers: its two channels apart (stereo) or
@@ -598,7 +600,7 @@ static IXAudio2SourceVoice *s_pvVoice;
 // One step of the fades: the music towards silent while a preview plays (and back after), the preview's sound up.
 static void fade_step(float ms)
 {
-    const float step = ms / MUSIC_FADE_MS, duck = s_musicDuck ? 1.0f : 0.0f;
+    const float step = ms / MUSIC_FADE_MS, duck = s_musicDuck || s_musicHold ? 1.0f : 0.0f;
     if (s_duckLevel != duck)
     {
         s_duckLevel += s_duckLevel < duck ? step : -step;
@@ -614,7 +616,7 @@ static void fade_step(float ms)
     {
         s_pvLevel += step;
         if (s_pvLevel > 1) s_pvLevel = 1;
-        s_pvVoice->SetVolume(s_musicVolume * s_pvLevel);
+        s_pvVoice->SetVolume(s_pvVolume * s_pvLevel);
     }
     pv_unlock();
 }
@@ -724,6 +726,8 @@ const char *xb_audio_music_now(void)
     return s_musicVoice && s_musicIndex >= 0 && s_musicIndex < s_musicCount ? s_musicTracks[s_musicIndex] : "";
 }
 
+void xb_audio_music_hold(int on) { InterlockedExchange(&s_musicHold, on ? 1 : 0); }
+
 void xb_audio_music_pause(int on)
 {
     // The voice stopped keeps its queue: its thread waits, and Start goes on from the same place.
@@ -765,7 +769,7 @@ static void pv_unlock(void) { LeaveCriticalSection(&s_pvLock); }
 static void preview_volume(void)
 {
     pv_lock();
-    if (s_pvVoice) s_pvVoice->SetVolume(s_musicVolume * s_pvLevel);
+    if (s_pvVoice) s_pvVoice->SetVolume(s_pvVolume * s_pvLevel);
     pv_unlock();
 }
 
@@ -814,6 +818,12 @@ int xb_audio_preview_push(const s16 *pcm, u32 frames)
     XAUDIO2_BUFFER b;
     int ok = 0;
     pv_lock();
+    if (s_pvVoice && s_pvLevel < 1.0f && !s_musThread)
+    {
+        // no music thread (the music off): its fade never comes - the sound at its volume at once
+        s_pvLevel = 1.0f;
+        s_pvVoice->SetVolume(s_pvVolume * s_pvLevel);
+    }
     if (s_pvVoice && frames && frames <= PV_FRAMES)
     {
         s_pvVoice->GetState(&st);
@@ -833,6 +843,17 @@ int xb_audio_preview_push(const s16 *pcm, u32 frames)
     }
     pv_unlock();
     return ok;
+}
+
+void xb_audio_preview_pause(int on)
+{
+    pv_lock();
+    if (s_pvVoice)
+    {
+        if (on) s_pvVoice->Stop(0, XAUDIO2_COMMIT_NOW);
+        else s_pvVoice->Start(0, XAUDIO2_COMMIT_NOW);
+    }
+    pv_unlock();
 }
 
 u64 xb_audio_preview_played(void)
@@ -881,6 +902,20 @@ void xb_audio_set_music_volume(int percent)
 }
 
 void xb_audio_set_sfx_volume(int percent) { s_sfxVolume = volume_from_percent(percent); }
+
+// DIAG: the preview voice's volume, fade level and whether it is there.
+void xb_audio_preview_diag(float *volume, float *level, int *voice)
+{
+    *volume = s_pvVolume;
+    *level = s_pvLevel;
+    *voice = s_pvVoice != NULL;
+}
+
+void xb_audio_set_preview_volume(int percent)
+{
+    s_pvVolume = volume_from_percent(percent);
+    preview_volume();
+}
 
 void xb_audio_set_mono(int on)
 {

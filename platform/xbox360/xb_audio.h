@@ -48,6 +48,8 @@ void xb_audio_music_tick(void);
 void xb_audio_music_stop(void);
 // 1: the music stops where it is (the online intro plays); 0: it goes on from there.
 void xb_audio_music_pause(int on);
+// LAIKA Launch: the music faded to silence while `on` (the radio), back after; apart from pause (the scans').
+void xb_audio_music_hold(int on);
 // Another track at once: the next (dir 1) or the one before (-1) of the folder (a track chosen to play over and over
 // gives way to the folder in order). 0 when one plays. xb_audio_music_now: the file name playing ("" none).
 int xb_audio_music_skip(int dir);
@@ -64,6 +66,8 @@ int xb_audio_preview_open(u32 rate, int channels);
 int xb_audio_preview_push(const s16 *pcm, u32 frames);
 // Frames the voice has played since it was opened (the preview's clock).
 u64 xb_audio_preview_played(void);
+void xb_audio_preview_pause(int on);
+void xb_audio_preview_diag(float *volume, float *level, int *voice);   // DIAG   // a film paused: the voice stopped where it is (its clock held)
 void xb_audio_preview_close(void);
 
 // ---- Interface sounds (Settings > Sound > Interface sounds) ----
@@ -110,7 +114,9 @@ void xb_audio_online_intro(int on);
 // create_voice - and the music voice every time xb_audio_music_play runs).
 void xb_audio_set_game_volume(int percent);
 void xb_audio_set_music_volume(int percent);
-void xb_audio_set_sfx_volume(int percent);   // the interface sounds
+void xb_audio_set_sfx_volume(int percent);
+// LAIKA Launch: the preview voice's own (TV and Radio), apart from the music's.
+void xb_audio_set_preview_volume(int percent);   // the interface sounds
 // Settings > Sound > Audio output: 1 mixes the game's and the music's two
 // channels into both speakers (mono), 0 keeps them apart (stereo).
 void xb_audio_set_mono(int on);

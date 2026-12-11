@@ -5,6 +5,7 @@
 #include <string.h>
 #include <math.h>
 
+#include "ll_hub.h"
 #include "ll_common.h"
 #include "ll_lang.h"
 #include "ll_avatars.h"
@@ -813,6 +814,9 @@ static void keyboard_poll(void)
     s_kbWhat = 0;
 }
 
+static char s_filesVideo[300];   // the video A opened (FilesScreenInput's 2)
+const char *FilesVideo(void) { return s_filesVideo; }
+
 int FilesScreenInput(WORD b)
 {
     Pane *p = &s_pane[s_active], *o = &s_pane[!s_active];
@@ -882,6 +886,13 @@ int FilesScreenInput(WORD b)
                 UiImageFlush(LLDevice());
                 XLaunchNewImage(path, 0);
                 Toast("No se pudo iniciar");
+            }
+            else if (HubIsVideo(path))
+            {
+                // a video: Ver y escuchar's player (B comes back here)
+                strncpy(s_filesVideo, path, sizeof(s_filesVideo) - 1);
+                s_filesVideo[sizeof(s_filesVideo) - 1] = 0;
+                return 2;
             }
         }
     }
