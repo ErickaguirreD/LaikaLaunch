@@ -487,7 +487,7 @@ static void scan_folder(ScanState *s, const char *dir, const char *folderName, i
 }
 
 // <Content>\<title ID>\<content type>\<package>: 00007000 Games on Demand, 000D0000 Arcade.
-static void scan_content(ScanState *s, const char *root)
+static void scan_content_titles(ScanState *s, const char *root)
 {
     char pattern[300], dir[300];
     WIN32_FIND_DATA fd;
@@ -504,6 +504,48 @@ static void scan_content(ScanState *s, const char *root)
         scan_title_folder(s, dir, fd.cFileName);
     } while (FindNextFile(h, &fd));
     FindClose(h);
+}
+
+// The folders of a Content folder (16 characters: 0000000000000000 shared, E0000... a profile's), each holding title
+// folders: an Arcade game bought by a profile sits in that profile's (Content\E0000...\<title ID>\000D0000).
+static void scan_content_profiles(ScanState *s, const char *content, const char *skip)
+{
+    char pattern[300], dir[300];
+    WIN32_FIND_DATA fd;
+    HANDLE h;
+    _snprintf(pattern, sizeof(pattern) - 1, "%s\\*", content);
+    pattern[sizeof(pattern) - 1] = 0;
+    h = FindFirstFile(pattern, &fd);
+    if (h == INVALID_HANDLE_VALUE) return;
+    do
+    {
+        if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || strlen(fd.cFileName) != 16 || (skip && !_stricmp(fd.cFileName, skip))) continue;
+        _snprintf(dir, sizeof(dir) - 1, "%s\\%s", content, fd.cFileName);
+        dir[sizeof(dir) - 1] = 0;
+        scan_content_titles(s, dir);
+    } while (FindNextFile(h, &fd));
+    FindClose(h);
+}
+
+// A content path: a profile's folder (its titles, and those of the other profiles beside it), or the Content folder
+// itself (every profile's).
+static void scan_content(ScanState *s, const char *root)
+{
+    const char *last = strrchr(root, '\\');
+    const char *name = last ? last + 1 : root;
+    if (strlen(name) == 16)
+    {
+        char parent[300];
+        scan_content_titles(s, root);
+        copy_str(parent, root, sizeof(parent));
+        parent[last - root] = 0;
+        scan_content_profiles(s, parent, name);
+    }
+    else
+    {
+        scan_content_titles(s, root);   // (title folders right there)
+        scan_content_profiles(s, root, NULL);
+    }
 }
 
 void GamesScan(const std::vector<ScanPath> &paths, const std::vector<Game> &known, std::vector<Game> *out,

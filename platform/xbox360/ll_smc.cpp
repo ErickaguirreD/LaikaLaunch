@@ -8,6 +8,8 @@
 // xboxkrnl.lib: a 16-byte message to the SMC, its answer (NULL: none wanted).
 extern "C" VOID __stdcall HalSendSMCMessage(LPVOID input, LPVOID output);
 
+static int s_touched;   // LAUNCH set the fans since it started (else it leaves them alone)
+
 static void fan_message(unsigned char command, unsigned char value)
 {
     unsigned char msg[16];
@@ -15,6 +17,24 @@ static void fan_message(unsigned char command, unsigned char value)
     msg[0] = command;
     msg[1] = value;
     HalSendSMCMessage(msg, NULL);
+}
+
+// A Slim (Trinity, Corona, Winchester: the SMC's major version 5 and up) has one fan, on the CPU's command: the
+// Fat's GPU fan command is not sent to it.
+static int is_slim(void)
+{
+    static int known = -1;
+    if (known < 0)
+    {
+        unsigned char in[16], out[16];
+        memset(in, 0, sizeof(in));
+        memset(out, 0, sizeof(out));
+        in[0] = 0x12;
+        HalSendSMCMessage(in, out);
+        known = (out[2] & 0x0F) >= 5;
+        H64_INFO("[fan] %s (SMC %d.%d)", known ? "Slim: one fan" : "Fat: two fans", out[2], out[3]);
+    }
+    return known;
 }
 
 static unsigned char fan_value(int percent)
@@ -26,14 +46,25 @@ static unsigned char fan_value(int percent)
 
 void FanSet(int cpuPercent, int gpuPercent)
 {
+    const int slim = is_slim();
+    if (slim && gpuPercent > cpuPercent) cpuPercent = gpuPercent;   // (its one fan: the faster of the two)
     fan_message(0x94, fan_value(cpuPercent));
-    fan_message(0x89, fan_value(gpuPercent));
+    if (!slim) fan_message(0x89, fan_value(gpuPercent));
+    s_touched = 1;
     H64_INFO("[fan] CPU %d %%, GPU %d %%", cpuPercent, gpuPercent);
 }
 
 void FanAuto(void)
 {
     fan_message(0x94, 0x7F);
-    fan_message(0x89, 0x7F);
+    if (!is_slim()) fan_message(0x89, 0x7F);
     H64_INFO("[fan] automatic");
+}
+
+void FanRelease(void)
+{
+    if (!s_touched) return;   // never set here: as the console had them
+    FanAuto();
+    s_touched = 0;
+    Sleep(60);                // (the SMC takes it before the next title starts)
 }

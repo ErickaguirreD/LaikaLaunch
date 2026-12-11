@@ -7,6 +7,8 @@
 #include "ll_icons_enum.h"
 
 void LLIcon(int icon, float cx, float cy, D3DCOLOR c);
+// LAIKA 64's settings tile chosen: its section's own moving background inside (x, y, w, h), in `sel`, at time t.
+void LLTileFx(int icon, float x, float y, float w, float h, D3DCOLOR sel, float t);
 // The icon's own colour (the alpha of `base`).
 D3DCOLOR LLIconColour(int icon, D3DCOLOR base);
 // The icon in its own colour, as LAIKA 64's menus draw them: lighter when `lit` (the chosen row).

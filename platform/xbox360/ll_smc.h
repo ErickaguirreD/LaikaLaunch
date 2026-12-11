@@ -13,5 +13,7 @@
 void FanSet(int cpuPercent, int gpuPercent);
 // The SMC's own control of both fans again (what the console does without a dashboard setting them).
 void FanAuto(void);
+// Leaving LAUNCH: the SMC's own control again, only when LAUNCH set the fans (else nothing is sent).
+void FanRelease(void);
 
 #endif

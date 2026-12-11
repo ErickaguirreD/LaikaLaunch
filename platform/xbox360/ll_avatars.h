@@ -14,6 +14,13 @@ void LLAvatar(float cx, float cy, float r, int avatar, const char *name);
 int LLAvatarPremium(int avatar);
 // "Avatar premium": a gold tag from x, centred on cy, its text `size` high; returns its width.
 float LLPremiumTag(float x, float cy, float size);
+// The avatars one can choose, in LAIKA 64's picker's tabs (the animated ones first): a tab's name, how many, the k-th's
+// number; the tab (and its place in it) an avatar is in.
+#define LL_AVATAR_TABS 9
+const char *LLAvatarTabName(int tab);
+int LLAvatarTabCount(int tab);
+int LLAvatarTabAt(int tab, int k);
+int LLAvatarTabOf(int avatar, int *k);
 // The console's own LAIKA 64 profile (its config\online.txt: gamertag and avatar only, read now and then): 0 when
 // LAIKA 64 has none here.
 int LLMyLaika(char *tag, int tagSize, int *avatar);

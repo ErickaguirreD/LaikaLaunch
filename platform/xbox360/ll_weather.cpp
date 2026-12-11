@@ -7,6 +7,7 @@
 
 #include "../../core/common/h64_log.h"
 #include "ll_common.h"
+#include "ll_lang.h"
 #include "ll_icons.h"
 #include "ll_weather.h"
 #include "xb_net.h"
@@ -188,8 +189,8 @@ static int fetch(WeatherCity *c)
     int status, d;
     float codes[WEATHER_DAYS], mx[WEATHER_DAYS], mn[WEATHER_DAYS];
     const char *cur, *daily;
-    _snprintf(path, sizeof(path) - 1, "/v1/forecast?latitude=%.4f&longitude=%.4f&current=temperature_2m,relative_humidity_2m,weather_code,"
-              "wind_speed_10m,is_day&daily=weather_code,temperature_2m_max,temperature_2m_min&timezone=auto&forecast_days=7", c->lat, c->lon);
+    _snprintf(path, sizeof(path) - 1, L("/v1/forecast?latitude=%.4f&longitude=%.4f&current=temperature_2m,relative_humidity_2m,weather_code,"
+              "wind_speed_10m,is_day&daily=weather_code,temperature_2m_max,temperature_2m_min&timezone=auto&forecast_days=7"), c->lat, c->lon);
     path[sizeof(path) - 1] = 0;
     status = NetGet(WEATHER_HOST, path, 1, &body, &len, 64 * 1024, NULL, 0);
     if (status != 200 || !body) { H64_INFO("[weather] %s: HTTP %d", c->name, status); free(body); return 0; }
@@ -656,8 +657,8 @@ static void draw_results(void)
         UiText(sel ? UI_BOLD : UI_REGULAR, 18, 76, y + 23, COL_TEXT, fit, UI_LEFT);
         UiTextFit(UI_REGULAR, 15, 640, res[i].region, fit, sizeof(fit));
         UiText(UI_REGULAR, 15, 300, y + 23, COL_DIM, fit, UI_LEFT);
-        if (res[i].population >= 1000000) _snprintf(text, sizeof(text) - 1, "%.1f M hab.", res[i].population / 1000000.0f);
-        else if (res[i].population >= 1000) _snprintf(text, sizeof(text) - 1, "%d mil hab.", res[i].population / 1000);
+        if (res[i].population >= 1000000) _snprintf(text, sizeof(text) - 1, L("%.1f M hab."), res[i].population / 1000000.0f);
+        else if (res[i].population >= 1000) _snprintf(text, sizeof(text) - 1, L("%d mil hab."), res[i].population / 1000);
         else text[0] = 0;
         text[sizeof(text) - 1] = 0;
         UiText(UI_REGULAR, 13, UI_WIDTH - 76, y + 23, COL_DIM, text, UI_RIGHT);
@@ -687,8 +688,8 @@ void WeatherScreenDraw(void)
         for (i = 0; i < s_viewN; i++) if (s_view[i].at > newest) newest = s_view[i].at;
         if (!newest) strcpy(text, "Open-Meteo  " UI_CH_MIDDOT "  pidiendo el clima" UI_CH_ELLIPSIS);
         else if (now - newest < 120) strcpy(text, "Open-Meteo  " UI_CH_MIDDOT "  actualizado ahora");
-        else if (now - newest < 7200) _snprintf(text, sizeof(text) - 1, "Open-Meteo  " UI_CH_MIDDOT "  actualizado hace %lu min", (now - newest) / 60);
-        else _snprintf(text, sizeof(text) - 1, "Open-Meteo  " UI_CH_MIDDOT "  actualizado hace %lu h", (now - newest) / 3600);
+        else if (now - newest < 7200) _snprintf(text, sizeof(text) - 1, L("Open-Meteo  " UI_CH_MIDDOT "  actualizado hace %lu min"), (now - newest) / 60);
+        else _snprintf(text, sizeof(text) - 1, L("Open-Meteo  " UI_CH_MIDDOT "  actualizado hace %lu h"), (now - newest) / 3600);
         text[sizeof(text) - 1] = 0;
         UiText(UI_REGULAR, 12, UI_WIDTH - 48, 104, COL_DIM, text, UI_RIGHT);
     }
@@ -731,7 +732,7 @@ void WeatherScreenDraw(void)
             w += UiText(UI_BOLD, 14, x + 22 + w, y + 228, COL_DIM, "M\xC3\xAD" "n", UI_LEFT) + 6;
             temp_draw(UI_BOLD, 14, x + 22 + w, y + 228, COL_TEXT, c->dayMin[0], UI_LEFT);
         }
-        _snprintf(text, sizeof(text) - 1, "Humedad %d %%  " UI_CH_MIDDOT "  Viento %d km/h", c->humidity, (int)(c->wind + 0.5f));
+        _snprintf(text, sizeof(text) - 1, L("Humedad %d %%  " UI_CH_MIDDOT "  Viento %d km/h"), c->humidity, (int)(c->wind + 0.5f));
         text[sizeof(text) - 1] = 0;
         UiText(UI_REGULAR, 12, x + 22, y + 260, COL_DIM, text, UI_LEFT);
     }
@@ -740,7 +741,7 @@ void WeatherScreenDraw(void)
     {
         const WeatherCity *c = &s_view[s_sel];
         UiPanel(48, 450, UI_WIDTH - 96, 170, 16);
-        _snprintf(text, sizeof(text) - 1, "%s  " UI_CH_MIDDOT "  pr\xC3\xB3ximos 7 d\xC3\xAD" "as", c->name);
+        _snprintf(text, sizeof(text) - 1, L("%s  " UI_CH_MIDDOT "  pr\xC3\xB3ximos 7 d\xC3\xAD" "as"), c->name);
         text[sizeof(text) - 1] = 0;
         UiText(UI_BOLD, 15, 72, 474, COL_TEXT, text, UI_LEFT);
         GetLocalTime(&st);

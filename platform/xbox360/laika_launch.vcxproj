@@ -53,6 +53,9 @@
     </Link>
     <ImageXex>
       <ConfigurationFile>title\xex.xml</ConfigurationFile>
+      <!-- Title data (name "LAIKA Launch", 64x64 title image) for the Guide and the dashboards: an XDBF/SPA section
+           named after the title ID, built from title\laika_launch.gameconfig below. -->
+      <AdditionalSections>4C4C4E43=$(OutDir)spa.bin</AdditionalSections>
     </ImageXex>
   </ItemDefinitionGroup>
   <ItemGroup>
@@ -90,6 +93,10 @@
     <ClCompile Include="ll_weather.cpp" />
     <ClCompile Include="ll_avatars.cpp" />
     <ClCompile Include="ll_update.cpp" />
+    <ClCompile Include="ll_backup.cpp" />
+    <ClCompile Include="ll_account.cpp" />
+    <ClCompile Include="ll_parental.cpp" />
+    <ClCompile Include="ll_lang.cpp" />
     <ClCompile Include="ll_scrape.cpp" />
     <ClCompile Include="ll_stubs.cpp" />
     <ClCompile Include="xb_audio.cpp" />
@@ -100,6 +107,18 @@
   </ItemGroup>
   <ItemGroup>
     <None Include="title\xex.xml" />
+  </ItemGroup>
+  <ItemGroup>
+    <None Include="title\xex.xml" />
+    <None Include="title\art\icon.png" />
+  </ItemGroup>
+  <ItemGroup>
+    <CustomBuild Include="title\laika_launch.gameconfig">
+      <Message>Build SPA file from %(FullPath)</Message>
+      <Command>"$(XEDK)\bin\win32\spac.exe" -nologo -noh -forceoverwrite -o "$(OutDir)spa.bin" "%(FullPath)"</Command>
+      <AdditionalInputs>title\art\icon.png</AdditionalInputs>
+      <Outputs>$(OutDir)spa.bin</Outputs>
+    </CustomBuild>
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
 </Project>

@@ -375,16 +375,18 @@ void UiSetEndHook(void (*hook)(void)) { s_endHook = hook; }
 
 // The screen coming out of black (UiFade): from when, for how long.
 static float s_fadeAt = -100.0f, s_fadeFor = 0.0f, s_fadeFrom = 1.0f;
+// A screen change: discreet - a short dip from a light shade, never from black (UiFadeFrom for the start).
 void UiFade(float seconds)
 {
     s_fadeAt = UiTime();
-    s_fadeFor = seconds;
-    s_fadeFrom = 1.0f;
+    s_fadeFor = seconds > 0.16f ? 0.16f : seconds;
+    s_fadeFrom = 0.3f;
 }
 
 void UiFadeFrom(float seconds, float from)
 {
-    UiFade(seconds);
+    s_fadeAt = UiTime();
+    s_fadeFor = seconds;
     s_fadeFrom = from;
 }
 
@@ -477,6 +479,20 @@ void UiClip(float x, float y, float w, float h)
     s_dev->SetRenderState(D3DRS_SCISSORTESTENABLE, TRUE);
 }
 
+static const char *(*s_tr)(const char *text);
+void UiSetTranslate(const char *(*fn)(const char *text)) { s_tr = fn; }
+#define TR(t) (s_tr && (t) ? s_tr(t) : (t))
+
+static void (*s_warp)(float *x, float *y, void *ctx);
+static void *s_warpCtx;
+void UiSetWarp(void (*fn)(float *x, float *y, void *ctx), void *ctx)
+{
+    s_warp = fn;
+    s_warpCtx = ctx;
+}
+
+void UiGetShift(float *dx, float *dy, float *fade) { *dx = s_shiftX; *dy = s_shiftY; *fade = s_fade; }
+
 void UiSetShift(float dx, float dy, float fade)
 {
     s_shiftX = dx;
@@ -493,6 +509,7 @@ void UiSetScale(float cx, float cy, float k)
 
 static void vtx(UiVtx *v, float x, float y, D3DCOLOR c, float t0, float t1, float t2, float t3, const float *p)
 {
+    if (s_warp) s_warp(&x, &y, s_warpCtx);
     if (s_scaleK != 1.0f)
     {
         x = s_scaleX + (x - s_scaleX) * s_scaleK;
@@ -1687,6 +1704,7 @@ static const UiAtlasGlyph *glyph(int font, u32 c)
 {
     int lo = 95, hi = UI_ATLAS_COUNT - 1;
     const UiAtlasGlyph *g = s_glyphTab[font ? 1 : 0];
+    if (c == 0xA0 || (c >= 0x2000 && c <= 0x200A) || c == 0x202F || c == 0x205F || c == 0x3000) c = ' ';   // other spaces (no-break, thin...): a space
     if (c >= 32 && c < 127) return &g[c - 32];   // ASCII: the first 95, in order
     while (lo <= hi)
     {
@@ -1852,11 +1870,13 @@ static float text_impl(int font, float size, float x, float cy, D3DCOLOR color, 
 
 float UiText(int font, float size, float x, float cy, D3DCOLOR color, const char *text, int align)
 {
+    text = TR(text);
     return text_impl(font, size, x, cy, color, text, align, 1.0f, 0.5f);
 }
 
 float UiTextShadowed(int font, float size, float x, float cy, D3DCOLOR color, const char *text, int align)
 {
+    text = TR(text);
     text_impl(font, size, x, cy + size * 0.06f + 1.0f, with_alpha(D3DCOLOR_ARGB(170, 0, 0, 0), (float)(color >> 24) / 255.0f), text, align,
               0.3f, 0.55f);
     return text_impl(font, size, x, cy, color, text, align, 1.0f, 0.5f);
@@ -1865,6 +1885,7 @@ float UiTextShadowed(int font, float size, float x, float cy, D3DCOLOR color, co
 float UiTextWidth(int font, float size, const char *text)
 {
     float best = 0;
+    text = TR(text);
     for (;;)
     {
         const char *nl = strchr(text, '\n');
@@ -1880,6 +1901,7 @@ float UiTextWidth(int font, float size, const char *text)
 void UiTextFit(int font, float size, float maxW, const char *text, char *out, int outSize)
 {
     const int ellBytes = (int)sizeof(UI_CH_ELLIPSIS) - 1;
+    text = TR(text);
     int n = (int)strlen(text), cut = 0;
     float ell = line_width(font, size, UI_CH_ELLIPSIS, ellBytes), w = 0, k = size / UI_ATLAS_BASE;
     const char *p = text, *end = text + n;
@@ -1906,6 +1928,7 @@ void UiTextFit(int font, float size, float maxW, const char *text, char *out, in
 int UiTextWrap(int font, float size, float maxW, int maxLines, const char *text, char *out, int outSize)
 {
     int lines = 0, used = 0;
+    text = TR(text);
     const char *p = text;
     out[0] = 0;
     while (*p && lines < maxLines)
@@ -2263,6 +2286,7 @@ static float footer_impl(float x, float cy, const char *hints, int draw, const c
 {
     char buf[256], *item, *nextItem;
     float x0 = x;
+    hints = TR(hints);
     int first = 1;
     strncpy(buf, hints, sizeof(buf) - 1);
     buf[sizeof(buf) - 1] = 0;

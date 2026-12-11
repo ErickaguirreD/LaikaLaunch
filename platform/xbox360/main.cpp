@@ -23,16 +23,21 @@
 #include "../../core/common/h64_png.h"
 #include "../../core/common/h64_version.h"
 #include "ll_common.h"
+#include "ll_lang.h"
 #include "ll_disc.h"
 #include "ll_files.h"
 #include "ll_ftp.h"
+#include "ll_parental.h"
 #include "ll_fx.h"
 #include "ll_gameopts.h"
 #include "ll_icons.h"
 #include "ll_weather.h"
 #include "ll_avatars.h"
 #include "xb_launch_name.h"
+#include "xb_laika_head.h"
 #include "ll_update.h"
+#include "ll_backup.h"
+#include "ll_account.h"
 #include "ll_games.h"
 #include "ll_media.h"
 #include "ll_online.h"
@@ -144,6 +149,7 @@ static void build_view(void)
     for (i = 0; i < (int)s_view.size(); i++)
         if (!_stricmp(s_games[s_view[i]].path, s_selPath)) { s_sel = i; break; }
     if (s_pos > (float)s_view.size()) s_pos = (float)s_sel;
+    g_settings.view = g_settings.tabView[s_tab];   // each tab its own view
 }
 
 static Game *selected(void) { return s_view.empty() ? NULL : &s_games[s_view[s_sel]]; }
@@ -153,6 +159,10 @@ static void remember_selection(void)
     Game *g = selected();
     if (g) { strncpy(s_selPath, g->path, sizeof(s_selPath) - 1); s_selPath[sizeof(s_selPath) - 1] = 0; }
 }
+
+static int s_manualLib;   // a scan or a scrape asked by hand (Escanear, a game scraped again): the music waits for it
+static DWORD s_manualAt;
+static void manual_lib(void) { s_manualLib = 1; s_manualAt = GetTickCount(); }
 
 static void scrape_new(int all)
 {
@@ -272,8 +282,59 @@ void Toast(const char *text)
 
 D3DCOLOR AccentColor(int alpha) { return (D3DCOLOR)SettingsEdge(&g_settings, alpha); }
 
+// ---- Glides: a highlight easing to where it goes, instead of jumping (snapped when it was not shown just before) ----
+struct GlideR { int id; float x, y, w, h; DWORD at; };
+static GlideR s_glides[16];
+void GlideRect(int id, float *x, float *y, float *w, float *h)
+{
+    const DWORD now = GetTickCount();
+    int k, oldest = 0;
+    GlideR *g;
+    for (k = 0; k < 16 && s_glides[k].id != id; k++)
+        if (s_glides[k].at < s_glides[oldest].at) oldest = k;
+    if (k == 16) { k = oldest; s_glides[k].id = id; s_glides[k].at = 0; }
+    g = &s_glides[k];
+    if (!g->at || now - g->at > 150) { g->x = *x; g->y = *y; g->w = *w; g->h = *h; }
+    else
+    {
+        g->x += (*x - g->x) * 0.3f; g->y += (*y - g->y) * 0.3f; g->w += (*w - g->w) * 0.3f; g->h += (*h - g->h) * 0.3f;
+        if (fabsf(*x - g->x) < 0.3f && fabsf(*y - g->y) < 0.3f) { g->x = *x; g->y = *y; g->w = *w; g->h = *h; }
+    }
+    g->at = now;
+    *x = g->x; *y = g->y; *w = g->w; *h = g->h;
+}
+
+static float ease01(float t) { t = t < 0 ? 0.0f : t > 1 ? 1.0f : t; return t * t * (3 - 2 * t); }
+
+// The library's comings-in: a tab or a view changed (view_enter) - each place on screen fades up into its spot a
+// little after the one before (slot_in); the chosen game changed (s_selAt) - its words slide in.
+static float s_viewAt = -10.0f, s_selAt = -10.0f;
+static int s_selSeen = -1, s_selPrev = -1;
+static void view_enter(void) { s_viewAt = UiTime(); }
+static float slot_in(int slot, float *dy)
+{
+    const float e = ease01((UiTime() - s_viewAt - slot * 0.03f) / 0.28f);
+    if (dy) *dy = (1.0f - e) * 18;
+    return e;
+}
+// How much place i is the chosen one while the selection glides (s_pos): 1 it, 0 from one place away.
+static float sel_near(int i)
+{
+    const float d = fabsf(i - s_pos);
+    return d < 1 ? 1.0f - d : 0.0f;
+}
+// What is drawn next moved by (dx, dy) and faded by `fade` on top of the shift already set (the view's coming-in).
+static float s_shBaseX, s_shBaseY, s_shBaseA = 1.0f;
+static void shift_push(float dx, float dy, float fade)
+{
+    UiGetShift(&s_shBaseX, &s_shBaseY, &s_shBaseA);
+    UiSetShift(s_shBaseX + dx, s_shBaseY + dy, s_shBaseA * fade);
+}
+static void shift_pop(void) { UiSetShift(s_shBaseX, s_shBaseY, s_shBaseA); }
+
 void DrawSelectRow(float x, float y, float w, float h)
 {
+    GlideRect(0x5E1000 ^ ((int)x << 11) ^ (int)w, &x, &y, &w, &h);   // (each list's bar glides to its row)
     UiRoundRect(x, y, w, h, UiPanelRadius(10), COL_PANEL2, COL_PANEL2);
     UiRoundRect(x, y + h * 0.2f, 4, h * 0.6f, 2, AccentColor(255), AccentColor(255));
 }
@@ -298,15 +359,15 @@ void DrawAvatar(float cx, float cy, float r, const char *name)
 // The prompts three quarters the size, discreet (LAIKA 64's main menu: UiScreenFooterSmall), and a note on the right.
 void DrawFooter(const char *hints, const char *right)
 {
-    UiRect(48, 640, UI_WIDTH - 96, 1, COL_LINE);
-    UiSetScale(48, 666, 0.75f);
-    UiFooter(48, 666, hints);
+    UiRect(48, 648, UI_WIDTH - 96, 1, COL_LINE);
+    UiSetScale(48, 674, 0.75f);
+    UiFooter(48, 674, hints);
     UiSetScale(0, 0, 1.0f);
     if (right && right[0])
     {
         float w = UiTextWidth(UI_REGULAR, 12, right);
-        UiCircle(UI_WIDTH - 48 - w - 12, 666, 4, COL_GREEN);
-        UiText(UI_REGULAR, 12, UI_WIDTH - 48, 666, COL_DIM, right, UI_RIGHT);
+        UiCircle(UI_WIDTH - 48 - w - 12, 674, 4, COL_GREEN);
+        UiText(UI_REGULAR, 12, UI_WIDTH - 48, 674, COL_DIM, right, UI_RIGHT);
     }
 }
 
@@ -368,7 +429,7 @@ static void info_meta(const Game *g, const SsInfo *in, char *out, int size)
     }
     if (!out[0])
     {
-        _snprintf(out, size - 1, "%s", s_catNames[g->cat]);
+        _snprintf(out, size - 1, "%s", L(s_catNames[g->cat]));
         out[size - 1] = 0;
     }
 }
@@ -387,7 +448,7 @@ static float info_chips(const SsInfo *in, float x, float cy, float maxW)
     {
         char players[48];
         if (!strcmp(in->players, "1")) strcpy(players, "1 jugador");
-        else _snprintf(players, sizeof(players) - 1, "%s jugadores", in->players);
+        else _snprintf(players, sizeof(players) - 1, L("%s jugadores"), in->players);
         players[sizeof(players) - 1] = 0;
         cx += LLChipPlayers(cx, cy, players, 1.0f) + 8;
     }
@@ -612,6 +673,7 @@ void GameEdited(Game *g, int what)
         std::vector<Game> one;
         g->scraped = SCRAPE_NONE;
         one.push_back(*g);
+        manual_lib();
         LibRequestScrape(one);
     }
     GamesSave(s_games);
@@ -636,19 +698,32 @@ static void draw_background(int gameBg)
     // the new one fades in over the old one (or the old one fades out into the animated background when the new
     // game has no picture)
     static const float fades[3] = { 0.45f, 0.15f, 0.001f };
-    float t = (UiTime() - s_bg.at) / fades[g_settings.bgTransition], inA, outA, shown;
+    static DWORD hidden;   // a picture loaded where it was not shown (the homes but Canales: Mosaico's big card): never
+                           // flashed when a screen with pictures opens
+    float t, inA, outA, shown;
+    int cur, old;
+    if (!gameBg) hidden = s_bg.tex ? s_bg.titleId : 0;
+    else if (hidden && s_bgWantId == hidden && s_bg.titleId == hidden) { s_bg.at = UiTime(); hidden = 0; }   // it is the one wanted: fades in
+    else if (hidden && s_bg.titleId != hidden && s_bgOld.titleId != hidden) hidden = 0;
+    cur = s_bg.tex && !(hidden && s_bg.titleId == hidden);
+    old = s_bgOld.tex && !(hidden && s_bgOld.titleId == hidden);
+    t = (UiTime() - s_bg.at) / fades[g_settings.bgTransition];
     if (t > 1) t = 1;
     if (t < 0) t = 0;
-    inA = s_bg.tex ? t : 0.0f;
-    outA = s_bgOld.tex ? 1.0f - t : 0.0f;
+    inA = cur ? t : 0.0f;
+    outA = old ? 1.0f - t : 0.0f;
     if (t >= 1) outA = 0.0f;   // faded out (released in bg_update)
     // picture to picture: the old one whole under the new one fading in (nothing shows through: no effect under it)
-    if (gameBg && s_bg.tex && s_bgOld.tex) outA = 1.0f;
-    if (!(gameBg && ((s_bg.tex && inA >= 1) || (s_bg.tex && s_bgOld.tex))))
+    if (gameBg && cur && old) outA = 1.0f;
+    if (!(gameBg && ((cur && inA >= 1) || (cur && old))))
     {
-        // the base only where the effect leaves it showing (most space effects paint an opaque sky of their own)
-        if (!FxOpaque()) UiRoundRect(0, 0, UI_WIDTH, UI_HEIGHT, 0, D3DCOLOR_ARGB(255, 11, 14, 22), D3DCOLOR_ARGB(255, 18, 22, 34));
-        FxDraw();
+        // the wallpapers when they are on (as LAIKA 64's), else the animated background; its base only where the effect
+        // leaves it showing (most space effects paint an opaque sky of their own)
+        if (!g_settings.wallOn || !UiWallpaperDraw(0))
+        {
+            if (!FxOpaque()) UiRoundRect(0, 0, UI_WIDTH, UI_HEIGHT, 0, D3DCOLOR_ARGB(255, 11, 14, 22), D3DCOLOR_ARGB(255, 18, 22, 34));
+            FxDraw();
+        }
     }
     if (gameBg)
     {
@@ -667,15 +742,82 @@ static void draw_background(int gameBg)
 }
 
 static OnlineState s_band;   // LAIKA Online's answer as last read (the header's pill, the menus)
-static void draw_header(int withLogo, int withOnline)
+// A temperature in the header's line ("CPU 52°", its colour by the warning) ending at rx; its left end back.
+static float header_temp(float rx, const char *label, float v, float cy)
+{
+    char num[16];
+    const D3DCOLOR col = v >= g_settings.tempWarn ? D3DCOLOR_ARGB(255, 240, 90, 80) : v >= g_settings.tempWarn - 8 ? D3DCOLOR_ARGB(255, 245, 190, 70) :
+                         D3DCOLOR_ARGB(255, 120, 205, 130);
+    _snprintf(num, sizeof(num) - 1, "%d", (int)((g_settings.tempUnit ? v * 9 / 5 + 32 : v) + 0.5f));
+    num[sizeof(num) - 1] = 0;
+    UiRoundRing(rx - 5, cy - 6, 5, 5, 2.5f, 1.2f, col);   // (the degree sign drawn: the font has none)
+    rx -= 8;
+    rx -= UiText(UI_BOLD, 11, rx, cy, col, num, UI_RIGHT) + 3;
+    return rx - UiText(UI_BOLD, 11, rx, cy, col, label, UI_RIGHT);
+}
+
+// The top of every screen (design E): on the left where you are (or the LAIKA LAUNCH name); the time in the middle
+// with the date and the weather under it; on the right the player big - avatar, name, who is online, and under them
+// the console's temperatures.
+static int s_headerMinimal;   // 1: no time and no line under it (the Clock home shows them big)
+static int s_bootFlying;      // 1: Laika's head is still flying here from the boot screen (boot_fly_draw)
+#define HEADER_HEAD_H 34.0f   // Laika's head at the start of the top: its height, centred on y 39
+static float header_head_w(void) { return HEADER_HEAD_H * LAIKA_HEAD_SMALL_W / LAIKA_HEAD_SMALL_H; }
+// The brand's pictures: the boot screen's, kept after it (Ajustes opens at once), else made on first use.
+static IDirect3DTexture9 *s_brandHead, *s_brandName;
+static int s_brandHW, s_brandHH, s_brandNW, s_brandNH;
+
+void DrawBrand(float x, float y, float w, float h)
+{
+    // Laika (the boot's head) and the chrome LAIKA LAUNCH
+    static int tried;
+    IDirect3DTexture9 *head, *name;
+    int hw, hh, nw, nh;
+    float ih, iw, th, tw, k, x0;
+    if (!s_brandHead && !s_brandName && !tried)
+    {
+        u8 *px;
+        tried = 1;
+        px = h64_png_decode(s_laikaHeadPng, sizeof(s_laikaHeadPng), &s_brandHW, &s_brandHH, LAIKA_HEAD_W * LAIKA_HEAD_H);
+        if (px && LLDevice()) s_brandHead = UiImageCreate(LLDevice(), px, s_brandHW, s_brandHH);
+        free(px);
+        px = h64_png_decode(s_launchNamePng, sizeof(s_launchNamePng), &s_brandNW, &s_brandNH, LAUNCH_NAME_W * LAUNCH_NAME_H);
+        if (px && LLDevice()) s_brandName = UiImageCreate(LLDevice(), px, s_brandNW, s_brandNH);
+        free(px);
+    }
+    head = s_brandHead; name = s_brandName; hw = s_brandHW; hh = s_brandHH; nw = s_brandNW; nh = s_brandNH;
+    if (!head || !name || !hh || !nh) return;
+    ih = h * 0.92f; iw = ih * hw / hh; th = h * 0.36f; tw = th * nw / nh;
+    k = iw + 10 + tw > w ? w / (iw + 10 + tw) : 1.0f;
+    ih *= k; iw *= k; th *= k; tw *= k;
+    x0 = x + (w - (iw + 10 * k + tw)) * 0.5f;
+    UiImage(head, x0, y + (h - ih) * 0.5f, iw, ih, 0, D3DCOLOR_ARGB(255, 255, 255, 255));
+    UiImage(name, x0 + iw + 10 * k, y + (h - th) * 0.5f, tw, th, 0, D3DCOLOR_ARGB(255, 255, 255, 255));
+}
+
+static void draw_header(const char *title, int withLogo, int withOnline)
 {
     SYSTEMTIME st;
-    char clock[16], date[32], tag[32];
+    char clock[16], date[32], tag[32], fit[48];
     static const char *const days[] = { "dom", "lun", "mar", "mi\xC3\xA9", "jue", "vie", "s\xC3\xA1" "b" };
     static const char *const months[] = { "ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "sep", "oct", "nov", "dic" };
-    static DWORD diskAt;
-    static char diskText[48];
-    float x, chipRight;
+    const float capW = 236, capX = UI_WIDTH - 48 - capW;
+    float x, rx, lx = 48;
+    int avatar = -1, laika;
+    {
+        // Laika's head, small, where the boot screen's landed; the title after it
+        static IDirect3DTexture9 *head;
+        static int tried, hw, hh;
+        if (!tried)
+        {
+            u8 *px = h64_png_decode(s_laikaHeadSmallPng, sizeof(s_laikaHeadSmallPng), &hw, &hh, LAIKA_HEAD_SMALL_W * LAIKA_HEAD_SMALL_H);
+            tried = 1;
+            if (px && LLDevice()) head = UiImageCreate(LLDevice(), px, hw, hh);
+            free(px);
+        }
+        if (head && !s_bootFlying) UiImage(head, 48, 39 - HEADER_HEAD_H * 0.5f, header_head_w(), HEADER_HEAD_H, 0, D3DCOLOR_ARGB(255, 255, 255, 255));
+        lx = 48 + header_head_w() + 10;
+    }
     if (withLogo)
     {
         // the chrome LAIKA LAUNCH (the boot screen's), made on first use and kept
@@ -688,91 +830,73 @@ static void draw_header(int withLogo, int withOnline)
             if (px && LLDevice()) logo = UiImageCreate(LLDevice(), px, lw, lh);
             free(px);
         }
-        if (logo && lh) UiImage(logo, 48, 44 - 10, 20.0f * lw / lh, 20, 0, D3DCOLOR_ARGB(255, 255, 255, 255));
+        if (logo && lh) UiImage(logo, lx, 38 - 10, 20.0f * lw / lh, 20, 0, D3DCOLOR_ARGB(255, 255, 255, 255));
     }
+    else if (title && title[0]) UiTextShadowed(UI_BOLD, 22, lx, 40, COL_TEXT, title, UI_LEFT);
+    (void)withOnline; (void)capW; (void)capX; (void)x;
 
-    GetLocalTime(&st);
-    _snprintf(clock, sizeof(clock) - 1, "%d:%02d", st.wHour, st.wMinute);
-    clock[sizeof(clock) - 1] = 0;
-    _snprintf(date, sizeof(date) - 1, "%s %d %s", days[st.wDayOfWeek % 7], st.wDay, months[(st.wMonth + 11) % 12]);
-    date[sizeof(date) - 1] = 0;
-    UiText(UI_BOLD, 24, UI_WIDTH - 48, 34, COL_TEXT, clock, UI_RIGHT);
-    UiText(UI_REGULAR, 14, UI_WIDTH - 48, 58, COL_DIM, date, UI_RIGHT);
-
-    if (!diskAt || GetTickCount() - diskAt > 10000)
+    // the player on the right: the avatar big at the edge, the name, who is online (or what the profile is), the
+    // temperatures under them
+    laika = LLMyLaika(tag, sizeof(tag), &avatar);
+    if (!laika && (XUserGetSigninState(0) == eXUserSigninState_NotSignedIn || XUserGetName(0, tag, sizeof(tag)) != ERROR_SUCCESS))
+        strcpy(tag, "Sin perfil");
+    if (laika) LLAvatar(UI_WIDTH - 48 - 26, 46, 26, avatar, tag);
+    else DrawAvatar(UI_WIDTH - 48 - 26, 46, 26, tag);
+    UiCircle(UI_WIDTH - 48 - 8, 64, 6, COL_BG);
+    UiCircle(UI_WIDTH - 48 - 8, 64, 4.5f, COL_GREEN);
+    UiTextFit(UI_BOLD, 17, 300, tag, fit, sizeof(fit));
+    UiTextShadowed(UI_BOLD, 17, UI_WIDTH - 48 - 62, 32, COL_TEXT, fit, UI_RIGHT);
+    rx = UI_WIDTH - 48 - 62;
+    if (g_settings.onlineBand && (OnlineGet(&s_band), s_band.ok))
     {
-        ULARGE_INTEGER av, tot, fr;
-        diskText[0] = 0;
-        if (GetDiskFreeSpaceExA("Hdd1:\\", &av, &tot, &fr))
-            _snprintf(diskText, sizeof(diskText) - 1, "Hdd1  %d GB libres", (int)(av.QuadPart / (1024ULL * 1024 * 1024)));
-        diskText[sizeof(diskText) - 1] = 0;
-        diskAt = GetTickCount();
+        char t[32];
+        float tw;
+        _snprintf(t, sizeof(t) - 1, L("%d en l\xC3\xAD" "nea"), s_band.online);
+        t[sizeof(t) - 1] = 0;
+        tw = UiTextShadowed(UI_REGULAR, 12, rx, 54, D3DCOLOR_ARGB(255, 150, 225, 160), t, UI_RIGHT);
+        UiCircle(rx - tw - 8, 54, 3.5f, COL_GREEN);
     }
-    if (XUserGetSigninState(0) == eXUserSigninState_NotSignedIn || XUserGetName(0, tag, sizeof(tag)) != ERROR_SUCCESS) strcpy(tag, "Sin perfil");
-    x = UI_WIDTH - 340;
-    chipRight = x - 36;
+    else UiText(UI_REGULAR, 12, rx, 54, COL_DIM, laika ? "LAIKA Online" : "Perfil de Xbox", UI_RIGHT);
     if (g_settings.temps)
     {
         float cpu = 0, gpu = 0, mem = 0;
         if (UiTemperatures(1, &cpu, &gpu, &mem))
         {
-            static const int icons[3] = { UI_PERF_ICON_CPU, UI_PERF_ICON_GPU, UI_PERF_ICON_RAM };
-            const float vals[3] = { cpu, gpu, mem };
-            const int count = g_settings.temps == TEMPS_ALL ? 3 : 2;
-            const float itemW = 104, chipW = count * itemW + 12, cx0 = x - 36 - chipW;
-            int k;
-            UiPanel(cx0, 22, chipW, 40, 20);
-            chipRight = cx0 - 10;
-            for (k = 0; k < count; k++)
-            {
-                char deg[16];
-                const float v = vals[k], ix = cx0 + 14 + k * itemW;
-                // the temperature's colour: green, yellow close to the warning, red from it
-                const D3DCOLOR col = v >= g_settings.tempWarn ? D3DCOLOR_ARGB(255, 240, 90, 80) : v >= g_settings.tempWarn - 8 ?
-                                     D3DCOLOR_ARGB(255, 245, 190, 70) : D3DCOLOR_ARGB(255, 110, 205, 120);
-                UiPerfIcon(icons[k], ix, 42, 18, col);
-                UiPerfIcon(v >= g_settings.tempWarn ? UI_PERF_ICON_TEMP_HOT : v >= g_settings.tempWarn - 8 ? UI_PERF_ICON_TEMP_WARN : UI_PERF_ICON_TEMP_OK,
-                           ix + 22, 42, 16, col);
-                {
-                    // the degree sign drawn: a small ring (the font has none), then C or F
-                    float tw;
-                    _snprintf(deg, sizeof(deg) - 1, "%d", (int)((g_settings.tempUnit ? v * 9 / 5 + 32 : v) + 0.5f));
-                    deg[sizeof(deg) - 1] = 0;
-                    tw = UiText(UI_BOLD, 16, ix + 42, 42, COL_TEXT, deg, UI_LEFT);
-                    UiRoundRing(ix + 43 + tw, 34, 5, 5, 2.5f, 1.3f, COL_TEXT);
-                    UiText(UI_BOLD, 12, ix + 50 + tw, 43, COL_DIM, g_settings.tempUnit ? "F" : "C", UI_LEFT);
-                }
-            }
+            if (g_settings.temps == TEMPS_ALL) rx = header_temp(rx, "RAM ", mem, 74) - 10;
+            rx = header_temp(rx, "GPU ", gpu, 74) - 10;
+            header_temp(rx, "CPU ", cpu, 74);
         }
     }
-    if (withOnline && g_settings.onlineBand && s_band.ok)
+    if (s_headerMinimal) return;   // (the Clock home shows the time and the rest big)
+
+    // the time in the middle; under it the date and the weather, centred
+    GetLocalTime(&st);
+    _snprintf(clock, sizeof(clock) - 1, "%d:%02d", st.wHour, st.wMinute);
+    clock[sizeof(clock) - 1] = 0;
+    _snprintf(date, sizeof(date) - 1, "%s %d %s", L(days[st.wDayOfWeek % 7]), st.wDay, L(months[(st.wMonth + 11) % 12]));
+    date[sizeof(date) - 1] = 0;
+    UiTextShadowed(UI_BOLD, 26, UI_WIDTH * 0.5f, 34, COL_TEXT, clock, UI_CENTER);
     {
-        // "● 5 en línea": small, left of the weather and the temperatures
-        char t[32];
-        float tw, pw;
-        _snprintf(t, sizeof(t) - 1, "%d en l\xC3\xAD" "nea", s_band.online);
-        t[sizeof(t) - 1] = 0;
-        tw = UiTextWidth(UI_BOLD, 12, t);
-        pw = tw + 34;
-        UiRoundRect(chipRight - pw, 30, pw, 24, 12, D3DCOLOR_ARGB(170, 27, 31, 44), D3DCOLOR_ARGB(170, 27, 31, 44));
-        UiCircle(chipRight - pw + 14, 42, 4, COL_GREEN);
-        UiText(UI_BOLD, 12, chipRight - pw + 24, 42, COL_TEXT, t, UI_LEFT);
-        chipRight -= pw + 10;
-    }
-    if (g_settings.weatherChip) WeatherChipDraw(chipRight, 42);
-    {
-        char laikaTag[32];
-        int laikaAvatar;
-        if (LLMyLaika(laikaTag, sizeof(laikaTag), &laikaAvatar))
+        static WeatherCity wc[WEATHER_MAX_CITIES];
+        const int weather = g_settings.weatherChip && WeatherGet(wc) && wc[0].ok;
+        char city[48] = "";
+        float w = UiTextWidth(UI_REGULAR, 12, date), lx;
+        if (weather)
         {
-            strcpy(tag, laikaTag);
-            LLAvatar(x, 41, 19, laikaAvatar, tag);
+            UiTextFit(UI_REGULAR, 12, 120, wc[0].name, city, sizeof(city));
+            w += 18 + 16 + UiTextWidth(UI_BOLD, 12, "00") + 12 + UiTextWidth(UI_REGULAR, 12, city) + UiTextWidth(UI_REGULAR, 12, UI_CH_MIDDOT) + 12;
         }
-        else DrawAvatar(x, 41, 19, tag);
+        lx = UI_WIDTH * 0.5f - w * 0.5f;
+        lx += UiTextShadowed(UI_REGULAR, 12, lx, 60, D3DCOLOR_ARGB(255, 205, 210, 222), date, UI_LEFT) + 6;
+        if (weather)
+        {
+            lx += UiText(UI_REGULAR, 12, lx, 60, COL_DIM, UI_CH_MIDDOT, UI_LEFT) + 8;
+            WeatherIcon(wc[0].code, wc[0].isDay, lx + 6, 60, 6, 1.0f);
+            lx += 18;
+            lx += WeatherTempDraw(UI_BOLD, 12, lx, 60, COL_TEXT, wc[0].temp, UI_LEFT) + 5;
+            UiTextShadowed(UI_REGULAR, 12, lx, 60, D3DCOLOR_ARGB(255, 205, 210, 222), city, UI_LEFT);
+        }
     }
-    UiCircle(x + 13, 55, 5, COL_GREEN);
-    UiText(UI_BOLD, 16, x + 30, 32, COL_TEXT, tag, UI_LEFT);
-    UiText(UI_REGULAR, 13, x + 30, 52, COL_DIM, diskText, UI_LEFT);
 }
 
 static void hidden_mark(const Game &g, float x, float y, float w, float h);
@@ -818,6 +942,13 @@ static void draw_cover(const Game &g, float x, float y, float w, float h, float 
 
 static void hidden_mark(const Game &g, float x, float y, float w, float h)
 {
+    if (w >= 40 && ParentalGet()->on && ParentalLocked(g.path))
+    {
+        // locked (parental control): a padlock in the top left corner
+        const float s = w / 180.0f < 0.5f ? 0.5f : w / 180.0f;
+        UiRoundRect(x + 8 * s, y + 8 * s, 34 * s, 34 * s, 17 * s, D3DCOLOR_ARGB(235, 20, 22, 32), D3DCOLOR_ARGB(235, 20, 22, 32));
+        ParentalLockIcon(x + 25 * s, y + 27 * s, 16 * s, COL_TEXT);
+    }
     if (GamesIsDisc(&g) && w >= 60)
     {
         // the game in the tray
@@ -848,9 +979,9 @@ static void format_ago(DWORD when, char *out, int size)
     DWORD now = GamesNow(), d;
     if (!when) { _snprintf(out, size - 1, "Nunca"); out[size - 1] = 0; return; }
     d = now > when ? now - when : 0;
-    if (d < 3600) _snprintf(out, size - 1, "Hace %d min", (int)(d / 60));
-    else if (d < 86400) _snprintf(out, size - 1, "Hace %d h", (int)(d / 3600));
-    else _snprintf(out, size - 1, "Hace %d d" "\xC3\xAD" "as", (int)(d / 86400));
+    if (d < 3600) _snprintf(out, size - 1, L("Hace %d min"), (int)(d / 60));
+    else if (d < 86400) _snprintf(out, size - 1, L("Hace %d h"), (int)(d / 3600));
+    else _snprintf(out, size - 1, L("Hace %d d" "\xC3\xAD" "as"), (int)(d / 86400));
     out[size - 1] = 0;
 }
 
@@ -858,8 +989,8 @@ static void status_line(char *out, int size)
 {
     LibStatus st;
     LibGetStatus(&st);
-    if (st.phase == LIB_SCANNING) _snprintf(out, size - 1, "Escaneando" UI_CH_ELLIPSIS " %ld carpetas", st.folders);
-    else if (st.phase == LIB_SCRAPING) _snprintf(out, size - 1, "Scrapeando %d / %d", st.done, st.total);
+    if (st.phase == LIB_SCANNING) _snprintf(out, size - 1, L("Escaneando" UI_CH_ELLIPSIS " %ld carpetas"), st.folders);
+    else if (st.phase == LIB_SCRAPING) _snprintf(out, size - 1, L("Scrapeando %d / %d"), st.done, st.total);
     else out[0] = 0;   // (nothing when all is quiet: no FTP, no game count)
     out[size - 1] = 0;
 }
@@ -875,8 +1006,8 @@ static void flow_place(float off, float *dx, float *scale)
 }
 
 // ---- The views (BACK changes them): cover flow, grid, list, spotlight, shelf, rows ----
-static const char *const s_viewNames[VIEW_COUNT] = { "Carrusel", "Cuadr\xC3\xAD" "cula", "Lista", "Protagonista", "Estanter\xC3\xAD" "a", "Filas",
-                                                     "Mosaico", "Cine", "Rueda", "Lista compacta" };
+static const char *const s_viewNames[VIEW_COUNT] = { "Carrusel", "Cuadr\xC3\xAD" "cula", "Lista", "Protagonista", "Estanter\xC3\xAD" "a", "Galer\xC3\xAD" "a",
+                                                     "Mosaico", "Cine", "Rueda", "Tabla", "Cajas 3D", "Mosaico peque\xC3\xB1o", "Mosaico mixto", "Columnas" };
 #define GRID_COLS 8
 #define SHELF_COLS 9
 
@@ -944,16 +1075,6 @@ static void trigger_scroll(void)
     {
         const int step = acc > 0 ? 1 : -1;
         acc -= step;
-        if (g_settings.view == VIEW_ROWS)
-        {
-            rows_build();
-            if (s_rows[s_rowSel].empty()) break;
-            s_rowPos[s_rowSel] += step;
-            if (s_rowPos[s_rowSel] < 0) s_rowPos[s_rowSel] = 0;
-            if (s_rowPos[s_rowSel] >= (int)s_rows[s_rowSel].size()) s_rowPos[s_rowSel] = (int)s_rows[s_rowSel].size() - 1;
-            rows_sync();
-        }
-        else
         {
             const int to = s_sel + step;
             if (to < 0 || to >= n) { acc = 0; break; }
@@ -963,49 +1084,35 @@ static void trigger_scroll(void)
     }
 }
 
-// The trigger's speed while it is pressed: a thin bar above the prompts.
-static void trigger_bar(void)
-{
-    const float w = 320, x = (UI_WIDTH - w) * 0.5f;
-    if (s_trigSpeed <= 0) return;
-    UiRoundRect(x, 622, w, 5, 2.5f, D3DCOLOR_ARGB(40, 255, 255, 255), D3DCOLOR_ARGB(40, 255, 255, 255));
-    UiRoundRect(x, 622, 8 + (w - 8) * s_trigSpeed, 5, 2.5f, AccentColor(230), AccentColor(230));
-}
-
 static void view_input(WORD b)
 {
     int n = (int)s_view.size(), v = g_settings.view;
     if (!n) return;
-    if (v == VIEW_ROWS)
+    if (v == VIEW_ROWS || v == VIEW_TILES || v == VIEW_MOSAIC)
     {
-        int r;
-        rows_build();
-        if (b & XINPUT_GAMEPAD_DPAD_DOWN)
-            for (r = s_rowSel + 1; r < 3; r++)
-                if (!s_rows[r].empty()) { s_rowSel = r; break; }
-        if (b & XINPUT_GAMEPAD_DPAD_UP)
-            for (r = s_rowSel - 1; r >= 0; r--)
-                if (!s_rows[r].empty()) { s_rowSel = r; break; }
-        if ((b & XINPUT_GAMEPAD_DPAD_RIGHT) && s_rowPos[s_rowSel] + 1 < (int)s_rows[s_rowSel].size()) s_rowPos[s_rowSel]++;
-        if ((b & XINPUT_GAMEPAD_DPAD_LEFT) && s_rowPos[s_rowSel] > 0) s_rowPos[s_rowSel]--;
-        rows_sync();
+        // six across
+        if (b & XINPUT_GAMEPAD_DPAD_RIGHT) { if (s_sel + 1 < n) s_sel++; }
+        if (b & XINPUT_GAMEPAD_DPAD_LEFT) { if (s_sel > 0) s_sel--; }
+        if (b & XINPUT_GAMEPAD_DPAD_DOWN) s_sel = s_sel + 6 < n ? s_sel + 6 : n - 1;
+        if (b & XINPUT_GAMEPAD_DPAD_UP) { if (s_sel >= 6) s_sel -= 6; }
         return;
     }
-    if (v == VIEW_GRID || v == VIEW_SHELF)
+    if (v == VIEW_COLUMNS)
     {
-        int cols = v == VIEW_GRID ? GRID_COLS : SHELF_COLS;
+        // nine down a column
+        if (b & XINPUT_GAMEPAD_DPAD_DOWN) { if (s_sel + 1 < n) s_sel++; }
+        if (b & XINPUT_GAMEPAD_DPAD_UP) { if (s_sel > 0) s_sel--; }
+        if (b & XINPUT_GAMEPAD_DPAD_RIGHT) s_sel = s_sel + 9 < n ? s_sel + 9 : n - 1;
+        if (b & XINPUT_GAMEPAD_DPAD_LEFT) s_sel = s_sel >= 9 ? s_sel - 9 : 0;
+        return;
+    }
+    if (v == VIEW_GRID)
+    {
+        int cols = GRID_COLS;
         if (b & XINPUT_GAMEPAD_DPAD_RIGHT) { if (s_sel + 1 < n) s_sel++; }
         if (b & XINPUT_GAMEPAD_DPAD_LEFT) { if (s_sel > 0) s_sel--; }
         if (b & XINPUT_GAMEPAD_DPAD_DOWN) s_sel = s_sel + cols < n ? s_sel + cols : n - 1;
         if (b & XINPUT_GAMEPAD_DPAD_UP) { if (s_sel >= cols) s_sel -= cols; }
-        return;
-    }
-    if (v == VIEW_MOSAIC)
-    {
-        if (b & XINPUT_GAMEPAD_DPAD_RIGHT) { if (s_sel + 1 < n) s_sel++; }
-        if (b & XINPUT_GAMEPAD_DPAD_LEFT) { if (s_sel > 0) s_sel--; }
-        if (b & XINPUT_GAMEPAD_DPAD_DOWN) s_sel = s_sel + 4 < n ? s_sel + 4 : n - 1;
-        if (b & XINPUT_GAMEPAD_DPAD_UP) s_sel = s_sel >= 4 ? s_sel - 4 : 0;
         return;
     }
     if (v == VIEW_COMPACT)
@@ -1040,14 +1147,14 @@ static void cover_fit(const Game &g, float x, float y, float w, float h, float *
     *oh = ch;
 }
 
-static void selected_line(const Game &g, float x, float cy, int align)
+static void selected_line_body(const Game &g, float x, float cy, int align)
 {
     char line[200], fit[160], ago[32];
     float w;
     UiTextFit(UI_BOLD, 20, 700, g.name, fit, sizeof(fit));
     format_ago(g.lastPlayed, ago, sizeof(ago));
-    _snprintf(line, sizeof(line) - 1, "%s  " UI_CH_MIDDOT "  %d partidas  " UI_CH_MIDDOT "  %s%s", s_catNames[g.cat], g.plays, ago,
-              g.fav ? "  " UI_CH_MIDDOT "  Favorito" : "");
+    _snprintf(line, sizeof(line) - 1, L("%s  " UI_CH_MIDDOT "  %d partidas  " UI_CH_MIDDOT "  %s%s"), L(s_catNames[g.cat]), g.plays, ago,
+              g.fav ? L("  " UI_CH_MIDDOT "  Favorito") : "");
     line[sizeof(line) - 1] = 0;
     if (align == UI_CENTER)
     {
@@ -1057,6 +1164,39 @@ static void selected_line(const Game &g, float x, float cy, int align)
     }
     w = UiTextShadowed(UI_BOLD, 20, x, cy, COL_TEXT, fit, UI_LEFT);
     UiText(UI_REGULAR, 14, x + w + 16, cy, COL_DIM, line, UI_LEFT);
+}
+
+// The chosen game's name and words, sliding in from the left when it changes.
+static void selected_line(const Game &g, float x, float cy, int align)
+{
+    const float q = ease01((UiTime() - s_selAt) / 0.25f);
+    shift_push(-20 * (1.0f - q), 0, q);
+    selected_line_body(g, x, cy, align);
+    shift_pop();
+}
+
+// A big cover of the chosen game at (x0, y0) fitted in bw x bh: the one before fading out, the new one fading in
+// and rising a little.
+static void cover_swap(float x0, float y0, float bw, float bh)
+{
+    const int n = (int)s_view.size();
+    const float q = ease01((UiTime() - s_selAt) / 0.22f);
+    float x, y, w, h;
+    if (q < 1 && s_selPrev >= 0 && s_selPrev < n && s_selPrev != s_sel)
+    {
+        const Game &o = s_games[s_view[s_selPrev]];
+        cover_fit(o, x0, y0, bw, bh, &x, &y, &w, &h);
+        shift_push(0, 0, 1.0f - q);
+        draw_cover(o, x, y0, w, h, 0, 0);
+        shift_pop();
+    }
+    {
+        const Game &g = s_games[s_view[s_sel]];
+        cover_fit(g, x0, y0, bw, bh, &x, &y, &w, &h);
+        shift_push(0, (1.0f - q) * 12, q);
+        draw_cover(g, x, y0, w, h, 0, 0);
+        shift_pop();
+    }
 }
 
 static void view_carousel(float cy)
@@ -1097,56 +1237,331 @@ static void view_carousel(float cy)
     }
 }
 
-// The shelf: a wooden bookcase, nine boxes a shelf standing front on (three shelves), the chosen one taken out a little.
-#define SHELF_ROWS 3
-static void view_shelf(float top)
+// ---- "Cajas 3D": the carousel with each game as a green Xbox 360 case (135 x 190 x 14 mm) - the chosen one big and
+// facing, the others turned toward it at the sides (their spines showing on the left), a fading reflection under
+// them. Each face drawn in thin strips (each strip's corners projected: the perspective holds) ----
+static IDirect3DTexture9 *s_bxWhite, *s_bxFrame, *s_bxGloss, *s_bxSpineTop, *s_bxTop;
+static float s_bxF = 1000, s_bxCx = UI_WIDTH * 0.5f, s_bxCy = 280;
+#define BX_EYE 560.0f   // how far above the cases' middle the eye is (on screen): shows their top edges, keeps the fronts square
+
+// The case's pictures, made once: plain white (any colour by the vertex), the front's green rim (bevel, rounded
+// corners), the jacket's sheen, the spine's top band with the round logo.
+static void bx_textures(void)
 {
-    const int n = (int)s_view.size(), cols = SHELF_COLS, rows = (n + cols - 1) / cols;
-    const float cw = 84, ch = 118, stepX = 112, rowH = 140, x0 = (UI_WIDTH - (cols - 1) * stepX - cw) * 0.5f;
-    const float bx = x0 - 34, bw = (cols - 1) * stepX + cw + 68, by = top + 2, bh = SHELF_ROWS * rowH + 10;
-    int firstRow = s_sel / cols - 1, r, c, k;
-    if (firstRow > rows - SHELF_ROWS) firstRow = rows - SHELF_ROWS;
-    if (firstRow < 0) firstRow = 0;
-    // the bookcase: its back of dark wood with a faint grain, its sides, a shelf under each row
-    UiShadow(bx, by + 10, bw, bh, 6, 30, D3DCOLOR_ARGB(160, 0, 0, 0));
-    UiRoundRect(bx, by, bw, bh, 4, D3DCOLOR_ARGB(255, 66, 46, 32), D3DCOLOR_ARGB(255, 42, 29, 21));
-    for (k = 0; k < 46; k++)
+    static int tried;
+    IDirect3DDevice9 *dev = LLDevice();
+    int x, y;
+    if (tried || !dev) return;
+    tried = 1;
     {
-        const float gx = bx + 10 + (float)((k * 7919) % 1000) / 1000.0f * (bw - 20);
-        UiRect(gx, by + 6, 1.5f, bh - 12, D3DCOLOR_ARGB(18 + (k * 37) % 20, 20, 12, 8));
+        unsigned char px[8 * 8 * 4];
+        memset(px, 255, sizeof(px));
+        s_bxWhite = UiImageCreate(dev, px, 8, 8);
     }
-    UiRect(bx, by, 12, bh, D3DCOLOR_ARGB(255, 52, 36, 25));
-    UiRect(bx + bw - 12, by, 12, bh, D3DCOLOR_ARGB(255, 52, 36, 25));
-    for (r = 0; r < SHELF_ROWS; r++)
     {
-        const float py = by + 8 + r * rowH + ch + 6;
-        UiRoundRect(bx, py, bw, 14, 2, D3DCOLOR_ARGB(255, 140, 98, 60), D3DCOLOR_ARGB(255, 104, 70, 44));
-        UiRect(bx, py + 14, bw, 5, D3DCOLOR_ARGB(255, 34, 24, 17));
-    }
-    // the boxes: on their shelf, a thin shadow on their right; the chosen one last, taken out a little and bigger
-    for (k = 0; k < 2; k++)
-        for (r = 0; r < SHELF_ROWS; r++)
-            for (c = 0; c < cols; c++)
+        const int w = 135, h = 190, r = 6;
+        unsigned char *px = (unsigned char *)malloc(w * h * 4);
+        for (y = 0; y < h; y++)
+            for (x = 0; x < w; x++)
             {
-                const int i = (firstRow + r) * cols + c, sel = i == s_sel;
-                const float py = by + 8 + r * rowH + ch + 6;
-                float x, y, w, h;
-                if (i >= n || sel != k) continue;
-                if (sel)
-                {
-                    cover_fit(s_games[s_view[i]], x0 + c * stepX - cw * 0.12f, py - ch * 1.24f - 8, cw * 1.24f, ch * 1.24f, &x, &y, &w, &h);
-                    UiShadow(x + 4, y + 10, w, h, 6, 22, D3DCOLOR_ARGB(190, 0, 0, 0));
-                    draw_cover(s_games[s_view[i]], x, y, w, h, 0, 0);
-                    UiRoundRing(x - 5, y - 5, w + 10, h + 10, 8, 3, AccentColor(255));
-                }
-                else
-                {
-                    cover_fit(s_games[s_view[i]], x0 + c * stepX, py - ch, cw, ch, &x, &y, &w, &h);
-                    UiRect(x + w, y + 3, 6, h - 3, D3DCOLOR_ARGB(150, 16, 10, 6));
-                    draw_cover(s_games[s_view[i]], x, y, w, h, 0.12f, 0);
-                }
+                unsigned char *p = px + (y * w + x) * 4;
+                const float t = (float)y / (h - 1);
+                int cr = (int)(150 + (44 - 150) * t), cg = (int)(222 + (120 - 222) * t), cb = (int)(92 + (22 - 92) * t), a = 255;
+                const int ex = x < r ? r - x : x >= w - r ? x - (w - 1 - r) : 0, ey = y < r ? r - y : y >= h - r ? y - (h - 1 - r) : 0;
+                const int edge = x < 1 || y < 1 || x >= w - 1 || y >= h - 1, bevel = !edge && (x < 2 || y < 2 || x >= w - 2 || y >= h - 2);
+                if (ex && ey && ex * ex + ey * ey > r * r) a = 0;   // the rounded corners
+                if (edge) { cr = 30; cg = 90; cb = 14; }
+                else if (bevel) { cr = (cr + 255) / 2; cg = (cg + 255) / 2; cb = (cb + 230) / 2; }
+                p[0] = (unsigned char)cr; p[1] = (unsigned char)cg; p[2] = (unsigned char)cb; p[3] = (unsigned char)a;
             }
-    if (n) selected_line(s_games[s_view[s_sel]], bx + 12, by + bh + 22, UI_LEFT);
+        s_bxFrame = UiImageCreate(dev, px, w, h);
+        free(px);
+    }
+    {
+        const int w = 64, h = 64;
+        unsigned char *px = (unsigned char *)malloc(w * h * 4);
+        for (y = 0; y < h; y++)
+            for (x = 0; x < w; x++)
+            {
+                // a soft diagonal band from the top left, fading
+                unsigned char *p = px + (y * w + x) * 4;
+                const float d = (x + y * 0.55f) / (w * 1.1f);
+                float a = d < 0.55f ? 1.0f - d / 0.55f : 0.0f;
+                a = a * a * 0.11f * (1.0f - (float)y / h);
+                p[0] = p[1] = p[2] = 255;
+                p[3] = (unsigned char)(a * 255);
+            }
+        s_bxGloss = UiImageCreate(dev, px, w, h);
+        free(px);
+    }
+    {
+        // the top edge: rounded at both ends as the front's corners, darker toward the back, a light line along the
+        // front's rim and a dark one at the back
+        const int w = 135, h = 14, r = 6;
+        unsigned char *px = (unsigned char *)malloc(w * h * 4);
+        for (y = 0; y < h; y++)
+            for (x = 0; x < w; x++)
+            {
+                unsigned char *p = px + (y * w + x) * 4;
+                const float t = (float)y / (h - 1);   // 0 the back, 1 the front
+                int cr = (int)(58 + (126 - 58) * t), cg = (int)(128 + (206 - 128) * t), cb = (int)(26 + (74 - 26) * t), a = 255;
+                const int ex = x < r ? r - x : x >= w - r ? x - (w - 1 - r) : 0;
+                if (y == h - 1) { cr = 196; cg = 246; cb = 150; }
+                else if (y == 0) { cr = 30; cg = 86; cb = 14; }
+                if (ex && ex * ex + (y - h * 0.5f) * (y - h * 0.5f) * 0.4f > r * r) a = 0;
+                if (ex) { const float k = 1.0f - 0.35f * ex / r; cr = (int)(cr * k); cg = (int)(cg * k); cb = (int)(cb * k); }
+                p[0] = (unsigned char)cr; p[1] = (unsigned char)cg; p[2] = (unsigned char)cb; p[3] = (unsigned char)a;
+            }
+        s_bxTop = UiImageCreate(dev, px, w, h);
+        free(px);
+    }
+    {
+        const int w = 16, h = 24;
+        unsigned char *px = (unsigned char *)malloc(w * h * 4);
+        for (y = 0; y < h; y++)
+            for (x = 0; x < w; x++)
+            {
+                // white, a green round logo with a white X
+                unsigned char *p = px + (y * w + x) * 4;
+                const float dx = x - 7.5f, dy = y - 8.0f, d = sqrtf(dx * dx + dy * dy);
+                int cr = 246, cg = 248, cb = 246;
+                if (d < 5.5f)
+                {
+                    cr = 110; cg = 190; cb = 40;
+                    if (fabsf(fabsf(dx) - fabsf(dy)) < 1.0f && d < 4.0f) cr = cg = cb = 255;
+                }
+                p[0] = (unsigned char)cr; p[1] = (unsigned char)cg; p[2] = (unsigned char)cb; p[3] = 255;
+            }
+        s_bxSpineTop = UiImageCreate(dev, px, w, h);
+        free(px);
+    }
+}
+
+struct BxPose { float px, py, pz, c, s; };   // py: the case lowered under the eye (its top edge shows)
+
+static void bx_point(const BxPose &b, float x, float y, float z, float *sx, float *sy)
+{
+    const float wx = b.px + x * b.c + z * b.s, wz = b.pz - x * b.s + z * b.c, k = s_bxF / (s_bxF + wz);
+    *sx = s_bxCx + wx * k;
+    *sy = s_bxCy + (y + b.py) * k;
+}
+
+// The quads go out in batches, one per picture: a face with the same picture as the last one joins its batch
+// (bx_batch); anything else drawn (text) first closes it (bx_batch_end).
+static IDirect3DTexture9 *s_bxBatch;
+static void bx_batch(IDirect3DTexture9 *tex)
+{
+    if (tex == s_bxBatch) return;
+    if (s_bxBatch) UiQuadsEnd();
+    UiQuadsBegin(tex);
+    s_bxBatch = tex;
+}
+static void bx_batch_end(void)
+{
+    if (s_bxBatch) UiQuadsEnd();
+    s_bxBatch = NULL;
+}
+
+// A face (corners tl, tr, br, bl as x, y, z) seen from the front: 1. The picture's part u0..u1, v0..v1 laid over it
+// in `strips` columns (one when it faces the eye: no perspective across it); `mirror` draws its reflection instead -
+// each point mirrored in the floor (the case's own y `floorY`) then projected, only its foot, fading out in two bands.
+static int bx_face(const BxPose &b, const float *c3, IDirect3DTexture9 *tex, float u0, float v0, float u1, float v1, D3DCOLOR col, int strips,
+                   float floorY, int mirror)
+{
+    float sx[4], sy[4], area = 0;
+    int k, i;
+    for (k = 0; k < 4; k++) bx_point(b, c3[k * 3], c3[k * 3 + 1], c3[k * 3 + 2], &sx[k], &sy[k]);
+    for (k = 0; k < 4; k++) area += sx[k] * sy[(k + 1) & 3] - sx[(k + 1) & 3] * sy[k];
+    if (area <= 0 || !tex) return 0;
+    bx_batch(tex);
+    for (i = 0; i < strips; i++)
+    {
+        const float a0 = (float)i / strips, a1 = (float)(i + 1) / strips;
+        float p[4][3], q[8];
+        int j;
+        for (j = 0; j < 3; j++)
+        {
+            p[0][j] = c3[j] + (c3[3 + j] - c3[j]) * a0;               // top, at a0
+            p[1][j] = c3[j] + (c3[3 + j] - c3[j]) * a1;
+            p[2][j] = c3[9 + j] + (c3[6 + j] - c3[9 + j]) * a0;       // bottom
+            p[3][j] = c3[9 + j] + (c3[6 + j] - c3[9 + j]) * a1;
+        }
+        if (!mirror)
+        {
+            for (j = 0; j < 4; j++) bx_point(b, p[j][0], p[j][1], p[j][2], &q[j * 2], &q[j * 2 + 1]);
+            UiQuadsAdd(q, u0 + (u1 - u0) * a0, v0, u0 + (u1 - u0) * a1, v1, col);
+        }
+        else
+        {
+            static const float vf[3] = { 1.0f, 0.9f, 0.79f };
+            static const int al[2] = { 60, 22 };
+            int band;
+            for (band = 0; band < 2; band++)
+            {
+                float r[4][3];
+                for (j = 0; j < 3; j++)
+                {
+                    r[0][j] = p[0][j] + (p[2][j] - p[0][j]) * vf[band + 1];
+                    r[1][j] = p[1][j] + (p[3][j] - p[1][j]) * vf[band + 1];
+                    r[2][j] = p[0][j] + (p[2][j] - p[0][j]) * vf[band];
+                    r[3][j] = p[1][j] + (p[3][j] - p[1][j]) * vf[band];
+                }
+                for (j = 0; j < 4; j++) bx_point(b, r[j][0], 2 * floorY - r[j][1], r[j][2], &q[j * 2], &q[j * 2 + 1]);
+                UiQuadsAdd(q, u0 + (u1 - u0) * a0, v0 + (v1 - v0) * vf[band + 1], u0 + (u1 - u0) * a1, v0 + (v1 - v0) * vf[band],
+                           (col & 0x00FFFFFF) | ((DWORD)(al[band] * (col >> 24) / 255) << 24));
+            }
+        }
+    }
+    return 1;
+}
+
+// Text on a face: laid flat from (0, 0), x along it and y across, then each point put on the case. Spine: down from
+// `along0` under the top, the letters' tops toward the front. Top: across it from the left, the letters' tops toward
+// the back.
+struct BxText { BxPose b; float hw, hh, hd, along0; int top; };
+static void bx_warp(float *x, float *y, void *ctx)
+{
+    const BxText *t = (const BxText *)ctx;
+    if (t->top) bx_point(t->b, -t->hw + *x, -t->hh - 0.4f, t->hd - *y, x, y);
+    else bx_point(t->b, -t->hw - 0.9f, -t->hh + t->along0 + *x, -t->hd + *y, x, y);
+}
+
+static D3DCOLOR bx_shade(float k, int alpha)
+{
+    const int v = (int)(255 * (k > 1 ? 1 : k));
+    return D3DCOLOR_ARGB(alpha, v, v, v);
+}
+
+// One case: its pose, its height on screen (at z 0); `light` 1 the chosen one, darker further away. `mir`: its
+// reflection only (all of them go first, under every case).
+static void bx_case(const Game &g, float px, float py, float pz, float yaw, float h, float light, int mir)
+{
+    CoverTex *cv = cover_find(g.titleId);
+    const float w = h * 135.0f / 190.0f, d = h * 14.0f / 190.0f, hw = w * 0.5f, hh = h * 0.5f, hd = d * 0.5f, m = w * 0.024f;
+    BxPose b;
+    const float floorY = hh;   // the floor, in the case's own space: under its foot
+    const int strips = fabsf(yaw) < 2 ? 1 : 4;   // (facing: no perspective across it)
+    int spineSeen = 0, topSeen = 0;
+    b.px = px;
+    b.py = py;
+    b.pz = pz;
+    b.c = cosf(yaw * 3.14159265f / 180.0f);
+    b.s = sinf(yaw * 3.14159265f / 180.0f);
+    {
+        const float front[12] = { -hw, -hh, -hd, hw, -hh, -hd, hw, hh, -hd, -hw, hh, -hd };
+        const float cover[12] = { -hw + m, -hh + m, -hd - 0.5f, hw - m, -hh + m, -hd - 0.5f, hw - m, hh - m, -hd - 0.5f, -hw + m, hh - m, -hd - 0.5f };
+        const float spine[12] = { -hw, -hh, hd, -hw, -hh, -hd, -hw, hh, -hd, -hw, hh, hd };
+        const float print[12] = { -hw - 0.3f, -hh + m, hd - m * 0.6f, -hw - 0.3f, -hh + m, -hd + m * 0.6f, -hw - 0.3f, hh - m, -hd + m * 0.6f, -hw - 0.3f, hh - m, hd - m * 0.6f };
+        const float printTop[12] = { -hw - 0.6f, -hh + m, hd - m * 0.6f, -hw - 0.6f, -hh + m, -hd + m * 0.6f, -hw - 0.6f, -hh + m + h * 0.15f, -hd + m * 0.6f,
+                                     -hw - 0.6f, -hh + m + h * 0.15f, hd - m * 0.6f };
+        const float edge[12] = { hw, -hh, -hd, hw, -hh, hd, hw, hh, hd, hw, hh, -hd };
+        const float top[12] = { -hw, -hh, hd, hw, -hh, hd, hw, -hh, -hd, -hw, -hh, -hd };
+        const D3DCOLOR lit = bx_shade(light, 255);
+        // the plain-coloured ones together (the spine, its print, the opening edge: never over each other)
+        if (bx_face(b, spine, s_bxWhite, 0, 0, 1, 1, D3DCOLOR_ARGB(255, (int)(60 * light), (int)(150 * light), (int)(30 * light)), 1, floorY, mir))
+        {
+            if (!mir) bx_face(b, print, s_bxWhite, 0, 0, 1, 1, D3DCOLOR_ARGB(255, (int)(26 * light), (int)(28 * light), (int)(32 * light)), 1, floorY, 0);
+            spineSeen = !mir;
+        }
+        if (!mir) bx_face(b, edge, s_bxWhite, 0, 0, 1, 1, D3DCOLOR_ARGB(255, (int)(70 * light), (int)(150 * light), (int)(34 * light)), 1, floorY, 0);
+        if (spineSeen) bx_face(b, printTop, s_bxSpineTop, 0, 0, 1, 1, bx_shade(light * 0.92f, 255), 1, floorY, 0);
+        if (!mir && bx_face(b, top, s_bxTop, 0, 0, 1, 1, lit, strips, floorY, 0)) topSeen = 1;
+        if (bx_face(b, front, s_bxFrame, 0, 0, 1, 1, lit, strips, floorY, mir))
+        {
+            if (cv && cv->tex) bx_face(b, cover, cv->tex, 0, 0, 1, 1, lit, strips, floorY, mir);
+            else bx_face(b, cover, s_bxWhite, 0, 0, 1, 1, D3DCOLOR_ARGB(255, (int)(40 * light), (int)(46 * light), (int)(60 * light)), 1, floorY, mir);
+            if (!mir) bx_face(b, cover, s_bxGloss, 0, 0, 1, 1, D3DCOLOR_ARGB(255, 255, 255, 255), 1, floorY, 0);
+        }
+    }
+    if (mir) return;
+    if (spineSeen || topSeen)
+    {
+        BxText t;
+        t.b = b;
+        t.hw = hw;
+        t.hh = hh;
+        t.hd = hd;
+        bx_batch_end();
+        UiSetWarp(bx_warp, &t);
+        if (spineSeen)
+        {
+            // the game's name down the spine, under the logo's band, white
+            char fit[96];
+            const float size = d * 0.5f;
+            t.top = 0;
+            t.along0 = m + h * 0.15f + d * 0.35f;
+            UiTextFit(UI_BOLD, size, h - t.along0 - m * 2, g.name, fit, sizeof(fit));
+            UiText(UI_BOLD, size, 0, d * 0.5f, D3DCOLOR_ARGB(255, (int)(235 * light), (int)(238 * light), (int)(245 * light)), fit, UI_LEFT);
+        }
+        if (topSeen)
+        {
+            // "XBOX 360" embossed in the top edge: lighter, a dark line under it
+            const float size = d * 0.55f, tw = UiTextWidth(UI_BOLD, size, "XBOX 360");
+            t.top = 1;
+            t.along0 = 0;
+            UiText(UI_BOLD, size, hw - tw * 0.5f + 0.6f, d * 0.5f + 0.6f, D3DCOLOR_ARGB(120, 20, 70, 10), "XBOX 360", UI_LEFT);
+            UiText(UI_BOLD, size, hw - tw * 0.5f, d * 0.5f, D3DCOLOR_ARGB(170, (int)(215 * light), 255, (int)(190 * light)), "XBOX 360", UI_LEFT);
+        }
+        UiSetWarp(NULL, NULL);
+    }
+    if (!(cv && cv->tex) && fabsf(yaw) < 20)
+    {
+        // no cover yet: the name on the front
+        char wrapped[160];
+        bx_batch_end();
+        float sx, sy;
+        bx_point(b, 0, 0, -hd, &sx, &sy);
+        UiTextWrap(UI_BOLD, h / 14, w * 0.8f, 4, g.name, wrapped, sizeof(wrapped));
+        UiText(UI_BOLD, h / 14, sx, sy, COL_TEXT, wrapped, UI_CENTER);
+    }
+}
+
+// Where a case stands `off` places from the chosen one (fractional while gliding): facing in the middle, turned 58
+// degrees toward it at the sides.
+static void bx_place(float off, float *px, float *pz, float *yaw)
+{
+    const float a = fabsf(off), t = a < 1 ? a : 1.0f, e = t * t * (3 - 2 * t), sg = off < 0 ? -1.0f : 1.0f;
+    *px = sg * (e * 262 + (a > 1 ? (a - 1) * 98 : 0));
+    *pz = -70 + e * 220;
+    *yaw = sg * 58 * e;
+}
+
+static void view_box3d(float cy)
+{
+    const int n = (int)s_view.size();
+    int order[16], count = 0, k;
+    bx_textures();
+    s_bxCy = cy + 36 - BX_EYE;   // the eye BX_EYE above the cases' middle line: their top edges show
+    for (k = 6; k >= 1; k--)
+    {
+        if (s_sel - k >= 0) order[count++] = s_sel - k;
+        if (s_sel + k < n) order[count++] = s_sel + k;
+    }
+    order[count++] = s_sel;
+    {
+        int pass;
+        for (pass = 0; pass < 2; pass++)   // every reflection, then every case (far ones first)
+            for (k = 0; k < count; k++)
+            {
+                const float off = order[k] - s_pos, a = fabsf(off);
+                float px, pz, yaw;
+                if (a > 5.5f) continue;
+                bx_place(off, &px, &pz, &yaw);
+                if (fabsf(px) * s_bxF / (s_bxF + pz) > UI_WIDTH * 0.5f + 140) continue;   // off the screen
+                bx_case(s_games[s_view[order[k]]], px, BX_EYE * (s_bxF + pz) / s_bxF, pz, yaw, 262, a < 1 ? 1.0f - 0.25f * a : 0.75f - 0.06f * (a - 1),
+                        pass == 0);
+            }
+        bx_batch_end();
+    }
+    {
+        const Game &g = s_games[s_view[s_sel]];
+        char line[160], fit[160];
+        UiTextFit(UI_BOLD, 30, 900, g.name, fit, sizeof(fit));
+        UiTextShadowed(UI_BOLD, 30, UI_WIDTH * 0.5f, cy + 254, COL_TEXT, fit, UI_CENTER);
+        _snprintf(line, sizeof(line) - 1, "%d / %d", s_sel + 1, n);
+        line[sizeof(line) - 1] = 0;
+        UiText(UI_REGULAR, 14, UI_WIDTH * 0.5f, cy + 286, D3DCOLOR_ARGB(255, 110, 118, 140), line, UI_CENTER);
+    }
 }
 
 // The grid: eight across, 128 x 180.
@@ -1155,14 +1570,28 @@ static void view_grid(float top)
     const int n = (int)s_view.size(), cols = GRID_COLS;
     const float cw = 128.0f, chh = 180.0f, stepX = 148.0f, stepY = 214.0f;
     const float x0 = (UI_WIDTH - (cols - 1) * stepX - cw) * 0.5f;
-    int selRow = s_sel / cols, first = selRow > 0 ? (selRow - 1) * cols : 0, i;
-    for (i = first; i < n && i < first + cols * 2; i++)
+    int selRow = s_sel / cols, first = selRow > 0 ? (selRow - 1) * cols : 0, i, pass;
+    float rx = 0, ry = 0, rw = 0, rh = 0;
+    for (pass = 0; pass < 2; pass++)   // (the one coming forward last, over its neighbours)
+        for (i = first; i < n && i < first + cols * 2; i++)
+        {
+            const Game &g = s_games[s_view[i]];
+            const float l = sel_near(i), k = 1.0f + 0.07f * l;
+            float cx = x0 + (i % cols) * stepX, cy = top + 18 + ((i - first) / cols) * stepY, x, y, w, h, dy, a;
+            if ((l > 0) != (pass == 1)) continue;
+            a = slot_in(i - first, &dy);
+            cover_fit(g, cx, cy, cw, chh, &x, &y, &w, &h);
+            if (i == s_sel) { rw = w * 1.07f; rh = h * 1.07f; rx = x - (rw - w) * 0.5f; ry = y - (rh - h) * 0.5f; }
+            x -= w * (k - 1) * 0.5f; y -= h * (k - 1) * 0.5f; w *= k; h *= k;
+            shift_push(0, dy, a);
+            if (l > 0.01f) UiShadow(x + 4, y + 10, w, h, 6, 22, D3DCOLOR_ARGB((int)(170 * l), 0, 0, 0));
+            draw_cover(g, x, y, w, h, 0.12f * (1.0f - l), 0);
+            shift_pop();
+        }
+    if (rw > 0 && slot_in(0, NULL) > 0.6f)
     {
-        const Game &g = s_games[s_view[i]];
-        float cx = x0 + (i % cols) * stepX, cy = top + 18 + ((i - first) / cols) * stepY, x, y, w, h;
-        cover_fit(g, cx, cy, cw, chh, &x, &y, &w, &h);
-        draw_cover(g, x, y, w, h, i == s_sel ? 0.0f : 0.12f, 0);
-        if (i == s_sel) UiRoundRing(x - 5, y - 5, w + 10, h + 10, 8, 3, AccentColor(255));
+        GlideRect(0x61D, &rx, &ry, &rw, &rh);
+        UiRoundRing(rx - 5, ry - 5, rw + 10, rh + 10, 8, 3, AccentColor(255));
     }
     if (n) selected_line(s_games[s_view[s_sel]], 48, 612, UI_LEFT);
 }
@@ -1174,16 +1603,20 @@ static void view_list(float top)
     char text[200];
     if (first > n - rows) first = n - rows > 0 ? n - rows : 0;
     UiPanel(48, top + 10, 512, rows * 45 + 16, 14);
+    if (s_sel >= first && s_sel < first + rows) DrawSelectRow(56, top + 18 + (s_sel - first) * 45.0f, 496, 40);
     for (i = first; i < n && i < first + rows; i++)
     {
+        // each row in from the left after a tab change; the chosen name a little forward
         const Game &g = s_games[s_view[i]];
-        float y = top + 18 + (i - first) * 45.0f, x, cy, w, h;
-        if (i == s_sel) DrawSelectRow(56, y, 496, 40);
-        cover_fit(g, 72, y + 3, 26, 34, &x, &cy, &w, &h);
+        const float nudge = 8 * sel_near(i);
+        float y = top + 18 + (i - first) * 45.0f, x, cy, w, h, dy, a = slot_in(i - first, &dy);
+        shift_push(-dy, 0, a);
+        cover_fit(g, 72 + nudge, y + 3, 26, 34, &x, &cy, &w, &h);
         draw_cover(g, x, cy, w, h, 0, 0);
         UiTextFit(i == s_sel ? UI_BOLD : UI_REGULAR, 15, 330, g.name, text, sizeof(text));
-        UiText(i == s_sel ? UI_BOLD : UI_REGULAR, 15, 112, y + 20, g.hidden ? COL_DIM : COL_TEXT, text, UI_LEFT);
+        UiText(i == s_sel ? UI_BOLD : UI_REGULAR, 15, 112 + nudge, y + 20, g.hidden ? COL_DIM : COL_TEXT, text, UI_LEFT);
         UiText(UI_REGULAR, 12, 540, y + 20, COL_DIM, s_catNames[g.cat], UI_RIGHT);
+        shift_pop();
     }
     if (n)
     {
@@ -1192,8 +1625,9 @@ static void view_list(float top)
         char tid[16], plays[16], ago[32];
         float x, y, w, h;
         int k;
-        cover_fit(g, 600, top + 16, 230, 323, &x, &y, &w, &h);
-        draw_cover(g, x, top + 16, w, h, 0, 0);
+        cover_swap(600, top + 16, 230, 323);
+        (void)x; (void)y; (void)w; (void)h;
+        shift_push(-20 * (1.0f - ease01((UiTime() - s_selAt) / 0.25f)), 0, ease01((UiTime() - s_selAt) / 0.25f));
         UiTextWrap(UI_BOLD, 26, 380, 3, g.name, text, sizeof(text));
         UiTextShadowed(UI_BOLD, 26, 856, top + 36, COL_TEXT, text, UI_LEFT);
         _snprintf(tid, sizeof(tid) - 1, "%08X", g.titleId);
@@ -1216,6 +1650,7 @@ static void view_list(float top)
             if (in && in->score > 0) LLStars(856, top + 330, 16, in->score * 5, 1.0f);
             if (in) info_chips(in, 856, top + 366, 370);
         }
+        shift_pop();
         _snprintf(text, sizeof(text) - 1, "%d / %d", s_sel + 1, n);
         text[sizeof(text) - 1] = 0;
         UiText(UI_REGULAR, 13, 856, top + 404, COL_DIM, text, UI_LEFT);
@@ -1229,20 +1664,13 @@ static void view_spotlight(float top)
     char text[200], ago[32];
     int first = s_sel > 4 ? s_sel - 4 : 0, i;
     float y;
-    // the game's own picture is the background (bg_update); the words carry their own shadow; its cover big on the right
-    {
-        float cx, cy, cw, ch;
-        // its foot above the strip's chosen cover (that one is 178 high, standing on y 628): 280 high at most
-        const float bh = 628 - 178 - 12 - (top + 10) < 280 ? 628 - 178 - 12 - (top + 10) : 280;
-        cover_fit(g, UI_WIDTH - 48 - bh * 0.71f, top + 10, bh * 0.71f, bh, &cx, &cy, &cw, &ch);
-        draw_cover(g, cx, cy, cw, ch, 0, 0);
-    }
+    // the game's own picture is the background (bg_update); the words carry their own shadow
     y = top + 70;
     UiTextWrap(UI_BOLD, 44, 860, 2, g.name, text, sizeof(text));
     UiTextShadowed(UI_BOLD, 44, 48, y, COL_TEXT, text, UI_LEFT);
     y += strchr(text, '\n') ? 120 : 60;
     format_ago(g.lastPlayed, ago, sizeof(ago));
-    _snprintf(text, sizeof(text) - 1, "%s  " UI_CH_MIDDOT "  %d partidas  " UI_CH_MIDDOT "  %s%s", s_catNames[g.cat], g.plays, ago, g.fav ? "  " UI_CH_MIDDOT "  Favorito" : "");
+    _snprintf(text, sizeof(text) - 1, L("%s  " UI_CH_MIDDOT "  %d partidas  " UI_CH_MIDDOT "  %s%s"), L(s_catNames[g.cat]), g.plays, ago, g.fav ? L("  " UI_CH_MIDDOT "  Favorito") : "");
     text[sizeof(text) - 1] = 0;
     UiText(UI_REGULAR, 16, 48, y, D3DCOLOR_ARGB(255, 210, 214, 225), text, UI_LEFT);
     y += 30;
@@ -1262,65 +1690,114 @@ static void view_spotlight(float top)
     UiText(UI_BOLD, 12, 234, y + 22, D3DCOLOR_ARGB(255, 255, 255, 255), "Y", UI_CENTER);
     UiText(UI_BOLD, 16, 254, y + 22, COL_TEXT, "Detalles", UI_LEFT);
     {
-        // the strip: the chosen game larger than the others, all standing on one line
-        float sx = 48;
+        // the strip: the chosen game much larger than the others (growing as the selection glides), all standing on
+        // one line, centred
+        float sx = 0, total = 0;
+        for (i = first; i < n && i < first + 9 && total < UI_WIDTH - 96; i++) total += 100.0f + 56.0f * sel_near(i) + 18;
+        sx = (UI_WIDTH - (total - 18)) * 0.5f;
+        if (sx < 48) sx = 48;
         for (i = first; i < n && i < first + 9 && sx < UI_WIDTH - 60; i++)
         {
             const Game &o = s_games[s_view[i]];
-            const int sel = i == s_sel;
-            const float bw = sel ? 126.0f : 100.0f, bh = sel ? 178.0f : 140.0f;
+            const float l = sel_near(i), bw = 100.0f + 56.0f * l, bh = 140.0f + 80.0f * l;
             float x, cy, w, h;
-            cover_fit(o, sx, 628 - bh, bw, bh, &x, &cy, &w, &h);
-            draw_cover(o, x, cy, w, h, sel ? 0.0f : 0.25f, 0);
-            if (sel) UiRoundRing(x - 5, cy - 5, w + 10, h + 10, 9, 3, AccentColor(255));
+            cover_fit(o, sx, 604 - bh, bw, bh, &x, &cy, &w, &h);
+            if (l > 0.01f) UiShadow(x + 4, cy + 10, w, h, 6, 22, D3DCOLOR_ARGB((int)(170 * l), 0, 0, 0));
+            draw_cover(o, x, cy, w, h, 0.25f * (1.0f - l), 0);
+            if (i == s_sel && l > 0.5f) UiRoundRing(x - 5, cy - 5, w + 10, h + 10, 9, 3, UiAlpha(AccentColor(255), (l - 0.5f) * 2));
             sx += bw + 18;
         }
     }
 }
 
-static void view_rows(float top)
+// A game's genre (the interface's language), year and score from the search's index (below); 0 not there yet.
+struct GameFacts { char genre[48], year[8]; int score; };
+static int game_facts(DWORD titleId, GameFacts *out);
+
+// A game's cover filling (x, y, w, h), cut to fit (a tile).
+static void cover_tile(const Game &g, float x, float y, float w, float h, float r)
 {
-    int r, k;
-    float y = top + 6;
-    rows_build();
-    rows_sync();
-    for (r = 0; r < 3; r++)
+    CoverTex *c = cover_find(g.titleId);
+    if (c && c->tex && c->w && c->h) UiImageFill(c->tex, x, y, w, h, r, (float)c->w, (float)c->h, D3DCOLOR_ARGB(255, 255, 255, 255));
+    else draw_cover(g, x, y, w, h, 0, 0);
+}
+
+// The rows of six going down glide (a float row; the first one shown).
+static float s_galRow;
+static float gallery_scroll(int visible)
+{
+    const int row = s_sel / 6;
+    float target = (float)(row > visible - 2 ? row - (visible - 2) : 0);
+    s_galRow += (target - s_galRow) * 0.22f;
+    if (fabsf(target - s_galRow) < 0.01f) s_galRow = target;
+    return s_galRow;
+}
+
+// "Galería": six covers across, with their names, going down; the chosen one forward.
+static void view_gallery(float top)
+{
+    const int n = (int)s_view.size();
+    const float stepX = 200, stepY = 262, cw = 160, ch = 224, first = gallery_scroll(2);
+    float rx = 0, ry = 0, rw = 0, rh = 0;
+    char fit[96];
+    int i, pass;
+    for (pass = 0; pass < 2; pass++)
+        for (i = (int)first * 6; i < n && i < ((int)first + 3) * 6; i++)
+        {
+            const Game &g = s_games[s_view[i]];
+            const float rowOff = i / 6 - first, l = sel_near(i), k = 1.0f + 0.1f * l;
+            float x = 48 + (i % 6) * stepX + 20, y = top - 4 + rowOff * stepY, w = cw, h = ch, dy, a, fade;
+            if ((l > 0) != (pass == 1) || rowOff < -1 || rowOff > 1.9f) continue;
+            fade = rowOff < 0 ? 1.0f + rowOff : rowOff > 1.2f ? (1.9f - rowOff) / 0.7f : 1.0f;
+            a = slot_in(i - (int)first * 6, &dy) * fade;
+            if (i == s_sel) { rw = cw * 1.1f; rh = ch * 1.1f; rx = x - (rw - cw) * 0.5f; ry = y - (rh - ch) * 0.5f; }
+            x -= w * (k - 1) * 0.5f; y -= h * (k - 1) * 0.5f; w *= k; h *= k;
+            shift_push(0, dy, a);
+            if (l > 0.01f) UiShadow(x + 4, y + 10, w, h, 6, 22, D3DCOLOR_ARGB((int)(170 * l), 0, 0, 0));
+            draw_cover(g, x, y, w, h, 0.12f * (1.0f - l), 0);
+            UiTextFit(i == s_sel ? UI_BOLD : UI_REGULAR, 13, 190, g.name, fit, sizeof(fit));
+            UiTextShadowed(i == s_sel ? UI_BOLD : UI_REGULAR, 13, 48 + (i % 6) * stepX + 100, top - 4 + rowOff * stepY + ch + 18, i == s_sel ? COL_TEXT : COL_DIM, fit, UI_CENTER);
+            shift_pop();
+        }
+    if (rw > 0 && slot_in(0, NULL) > 0.6f)
     {
-        const std::vector<int> &row = s_rows[r];
-        int pos = s_rowPos[r], first;
-        if (row.empty()) continue;
-        UiTextShadowed(UI_BOLD, 17, 48, y + 10, r == s_rowSel ? COL_TEXT : COL_DIM, s_rowNames[r], UI_LEFT);
-        if (r == 0)
+        GlideRect(0x6A1, &rx, &ry, &rw, &rh);
+        UiRoundRing(rx - 5, ry - 5, rw + 10, rh + 10, 8, 3, COL_TEXT);
+    }
+}
+
+// "Mosaico pequeño": six tiles across (the covers cut to fit, the name over their foot), going down.
+static void view_tiles(float top)
+{
+    const int n = (int)s_view.size();
+    const float stepX = 200, stepY = 176, tw = 188, th = 164, first = gallery_scroll(3);
+    float rx = 0, ry = 0, rw = 0, rh = 0;
+    char fit[96];
+    int i, pass;
+    for (pass = 0; pass < 2; pass++)
+        for (i = (int)first * 6; i < n && i < ((int)first + 4) * 6; i++)
         {
-            // cards: the cover and the name on a panel
-            first = pos > 2 ? pos - 2 : 0;
-            for (k = first; k < (int)row.size() && k < first + 4; k++)
-            {
-                const Game &g = s_games[s_view[row[k]]];
-                float x = 48 + (k - first) * 300.0f, cx, cy, w, h;
-                char name[96];
-                UiPanel(x, y + 26, 284, 112, 10);
-                cover_fit(g, x + 10, y + 32, 70, 100, &cx, &cy, &w, &h);
-                draw_cover(g, cx, cy, w, h, 0, 0);
-                UiTextWrap(UI_BOLD, 14, 180, 2, g.name, name, sizeof(name));
-                UiText(UI_BOLD, 14, x + 92, y + 66, COL_TEXT, name, UI_LEFT);
-                if (r == s_rowSel && k == pos) UiRoundRing(x - 4, y + 22, 292, 120, UiPanelRadius(12), 3, AccentColor(255));
-            }
-            y += 154;
+            const Game &g = s_games[s_view[i]];
+            const float rowOff = i / 6 - first, l = sel_near(i), k = 1.0f + 0.06f * l;
+            float x = 48 + (i % 6) * stepX, y = top - 8 + rowOff * stepY, w = tw, h = th, dy, a, fade;
+            if ((l > 0) != (pass == 1) || rowOff < -1 || rowOff > 2.8f) continue;
+            fade = rowOff < 0 ? 1.0f + rowOff : rowOff > 2.2f ? (2.8f - rowOff) / 0.6f : 1.0f;
+            a = slot_in(i - (int)first * 6, &dy) * fade;
+            if (i == s_sel) { rw = tw * 1.06f; rh = th * 1.06f; rx = x - (rw - tw) * 0.5f; ry = y - (rh - th) * 0.5f; }
+            x -= w * (k - 1) * 0.5f; y -= h * (k - 1) * 0.5f; w *= k; h *= k;
+            shift_push(0, dy, a);
+            if (l > 0.01f) UiShadow(x + 4, y + 10, w, h, 6, 22, D3DCOLOR_ARGB((int)(170 * l), 0, 0, 0));
+            cover_tile(g, x, y, w, h, UiPanelRadius(6));
+            UiRoundRect(x, y + h * 0.55f, w, h * 0.45f, 0, D3DCOLOR_ARGB(0, 0, 0, 0), D3DCOLOR_ARGB(215, 0, 0, 0));
+            if (l < 0.99f) UiRoundRect(x, y, w, h, UiPanelRadius(6), D3DCOLOR_ARGB((int)(60 * (1.0f - l)), 0, 0, 0), D3DCOLOR_ARGB((int)(60 * (1.0f - l)), 0, 0, 0));
+            UiTextFit(i == s_sel ? UI_BOLD : UI_REGULAR, 12, w - 20, g.name, fit, sizeof(fit));
+            UiText(i == s_sel ? UI_BOLD : UI_REGULAR, 12, x + 10, y + h - 15, COL_TEXT, fit, UI_LEFT);
+            shift_pop();
         }
-        else
-        {
-            first = pos > 5 ? pos - 5 : 0;
-            for (k = first; k < (int)row.size() && k < first + 12; k++)
-            {
-                const Game &g = s_games[s_view[row[k]]];
-                float x, cy, w, h;
-                cover_fit(g, 48 + (k - first) * 102.0f, y + 26, 84, 118, &x, &cy, &w, &h);
-                draw_cover(g, x, cy, w, h, r == s_rowSel && k == pos ? 0.0f : 0.15f, 0);
-                if (r == s_rowSel && k == pos) UiRoundRing(x - 4, cy - 4, w + 8, h + 8, 7, 3, AccentColor(255));
-            }
-            y += 156;
-        }
+    if (rw > 0 && slot_in(0, NULL) > 0.6f)
+    {
+        GlideRect(0x6A2, &rx, &ry, &rw, &rh);
+        UiRoundRing(rx - 5, ry - 5, rw + 10, rh + 10, 8, 3, COL_TEXT);
     }
 }
 
@@ -1336,55 +1813,100 @@ static void tile_back(const Game &g, float x, float y, float w, float h, int dim
     UiRoundRect(x, y, w, h, UiPanelRadius(10), D3DCOLOR_ARGB(dim, 6, 8, 14), D3DCOLOR_ARGB(dim + 40 > 255 ? 255 : dim + 40, 6, 8, 14));
 }
 
-// The selected game big (its own picture behind it), the next eight in tiles around it.
+// The chosen game's picture filling (x, y, w, h) when it has one (the background's), else its cover's colours; darker
+// to the foot for the words over it.
+static void game_picture(const Game &g, float x, float y, float w, float h, float r)
+{
+    if (s_bg.tex && s_bg.titleId == g.titleId && s_bg.mode == BG_PICTURE)
+    {
+        const float in = (UiTime() - s_bg.at) / 0.3f;
+        UiRoundRect(x, y, w, h, r, D3DCOLOR_ARGB(255, 34, 40, 60), D3DCOLOR_ARGB(255, 18, 22, 34));
+        UiImageFill(s_bg.tex, x, y, w, h, r, (float)s_bg.w, (float)s_bg.h, D3DCOLOR_ARGB((int)(255 * (in > 1 ? 1 : in)), 255, 255, 255));
+    }
+    else tile_back(g, x, y, w, h, 90);
+    UiRoundRect(x, y + h * 0.45f, w, h * 0.55f, 0, D3DCOLOR_ARGB(0, 0, 0, 0), D3DCOLOR_ARGB(225, 0, 0, 0));
+}
+
+// "Mosaico": the chosen game's picture big at the top (its cover, name, facts, score), two rows of six tiles under
+// it, the chosen one framed.
 static void view_mosaic(float top)
 {
-    const int n = (int)s_view.size();
-    static const float tiles[8][4] = {
-        { 660, 0, 280, 160 }, { 952, 0, 280, 160 }, { 660, 172, 280, 158 }, { 952, 172, 280, 158 },
-        { 48, 342, 290, 150 }, { 350, 342, 290, 150 }, { 660, 342, 280, 150 }, { 952, 342, 280, 150 } };
+    const int n = (int)s_view.size(), page = s_sel / 12;
     const Game &g = s_games[s_view[s_sel]];
     const SsInfo *in = game_info(&g);
+    const float hx = 48, hy = top - 11, hw = 1184, hh = 290, q = ease01((UiTime() - s_selAt) / 0.25f);
     char text[160];
-    float x, y, w, h, bx = 48, by = top + 8, bw = 600, bh = 330;
+    float x, y, w, h;
     int k;
-    {
-        // a game with a picture of its own: a plain tile until it is read, then the picture fading in; the others
-        // their cover filling the tile
-        static DWORD modeTid = 0xFFFFFFFF;
-        static int mode;
-        if (modeTid != g.titleId) { modeTid = g.titleId; mode = bg_mode_of(g); }   // (a file check: once per game)
-        if (s_bg.tex && s_bg.titleId == g.titleId && s_bg.mode == BG_PICTURE)
-        {
-            float in = (UiTime() - s_bg.at) / 0.3f;
-            if (in > 1) in = 1;
-            if (in < 1) UiRoundRect(bx, by, bw, bh, UiPanelRadius(12), D3DCOLOR_ARGB(255, 34, 40, 60), D3DCOLOR_ARGB(255, 18, 22, 34));
-            UiImageFill(s_bg.tex, bx, by, bw, bh, UiPanelRadius(12), (float)s_bg.w, (float)s_bg.h, D3DCOLOR_ARGB((int)(255 * in), 255, 255, 255));
-            UiRoundRect(bx, by, bw, bh, UiPanelRadius(12), D3DCOLOR_ARGB(40, 6, 8, 14), D3DCOLOR_ARGB(200, 6, 8, 14));
-        }
-        else if (mode == BG_PICTURE) UiRoundRect(bx, by, bw, bh, UiPanelRadius(12), D3DCOLOR_ARGB(255, 34, 40, 60), D3DCOLOR_ARGB(255, 18, 22, 34));
-        else tile_back(g, bx, by, bw, bh, 120);
-    }
-    cover_fit(g, bx + 14, by + bh - 214, 150, 200, &x, &y, &w, &h);
+    game_picture(g, hx, hy, hw, hh, UiPanelRadius(12));
+    shift_push(-24 * (1.0f - q), 0, q);
+    cover_fit(g, hx + 22, hy + 70, 140, 196, &x, &y, &w, &h);
+    UiShadow(x + 4, y + 10, w, h, 6, 22, D3DCOLOR_ARGB(170, 0, 0, 0));
     draw_cover(g, x, y, w, h, 0, 0);
+    UiTextFit(UI_BOLD, 34, 900, g.name, text, sizeof(text));
+    UiTextShadowed(UI_BOLD, 34, hx + 188, hy + 200, COL_TEXT, text, UI_LEFT);
     info_meta(&g, in, text, sizeof(text));
-    UiTextFit(UI_REGULAR, 14, 400, text, text, sizeof(text));
-    UiTextShadowed(UI_REGULAR, 14, x + w + 18, by + bh - 92, D3DCOLOR_ARGB(255, 220, 224, 232), text, UI_LEFT);
-    if (in && in->score > 0) LLStars(x + w + 18, by + bh - 64, 16, in->score * 5, 1.0f);
-    UiTextFit(UI_BOLD, 22, 400, g.name, text, sizeof(text));
-    UiTextShadowed(UI_BOLD, 22, x + w + 18, by + bh - 32, COL_TEXT, text, UI_LEFT);
-    UiRoundRing(bx - 4, by - 4, bw + 8, bh + 8, UiPanelRadius(14), 3, AccentColor(255));
-    for (k = 0; k < 8 && s_sel + 1 + k < n; k++)
+    UiTextFit(UI_REGULAR, 14, 900, text, text, sizeof(text));
+    UiTextShadowed(UI_REGULAR, 14, hx + 188, hy + 234, D3DCOLOR_ARGB(255, 220, 224, 232), text, UI_LEFT);
+    if (in && in->score > 0) LLStars(hx + 188, hy + 262, 16, in->score * 5, 1.0f);
+    shift_pop();
+    for (k = 0; k < 12; k++)
     {
-        const Game &o = s_games[s_view[s_sel + 1 + k]];
-        const float tx = tiles[k][0], ty = top + 8 + tiles[k][1], tw = tiles[k][2], th = tiles[k][3];
-        float cx, cy, cw, ch;
-        tile_back(o, tx, ty, tw, th, 160);
-        cover_fit(o, tx + 12, ty + th * 0.36f - 12, th * 0.64f * 0.71f, th * 0.64f, &cx, &cy, &cw, &ch);
-        draw_cover(o, cx, cy, cw, ch, 0, 0);
-        UiTextWrap(UI_BOLD, 14, tw - cw - 40, 2, o.name, text, sizeof(text));
-        UiTextShadowed(UI_BOLD, 14, cx + cw + 14, ty + th - 30, COL_TEXT, text, UI_LEFT);
+        const int i = page * 12 + k;
+        const float tx = 48 + (k % 6) * 200.0f, ty = top + 297 + (k / 6) * 112.0f;
+        float dy, a;
+        if (i >= n) break;
+        a = slot_in(k, &dy);
+        shift_push(0, dy, a);
+        cover_tile(s_games[s_view[i]], tx, ty, 188, 102, UiPanelRadius(6));
+        if (i != s_sel) UiRoundRect(tx, ty, 188, 102, UiPanelRadius(6), D3DCOLOR_ARGB(70, 0, 0, 0), D3DCOLOR_ARGB(70, 0, 0, 0));
+        shift_pop();
+        if (i == s_sel)
+        {
+            float gx = tx, gy = ty, gw = 188, gh = 102;
+            GlideRect(0x6A3, &gx, &gy, &gw, &gh);
+            UiRoundRing(gx - 5, gy - 5, gw + 10, gh + 10, 8, 3, COL_TEXT);
+        }
     }
+}
+
+// "Mosaico mixto" (as the Xbox One's home): the chosen game in a big square tile with its picture, the next six in
+// tiles of mixed sizes beside it.
+static void view_metro(float top)
+{
+    static const float tiles[6][4] = { { 480, 0, 200, 204 }, { 690, 0, 200, 204 }, { 900, 0, 332, 204 }, { 480, 216, 300, 204 },
+                                       { 790, 216, 200, 204 }, { 1000, 216, 232, 204 } };
+    const int n = (int)s_view.size();
+    const Game &g = s_games[s_view[s_sel]];
+    const SsInfo *in = game_info(&g);
+    const float by = top - 1, q = ease01((UiTime() - s_selAt) / 0.25f);
+    char text[160];
+    int k;
+    game_picture(g, 48, by, 420, 420, UiPanelRadius(8));
+    UiRoundRing(43, by - 5, 430, 430, 8, 3, COL_TEXT);
+    shift_push(-20 * (1.0f - q), 0, q);
+    UiTextFit(UI_BOLD, 28, 380, g.name, text, sizeof(text));
+    UiTextShadowed(UI_BOLD, 28, 66, by + 358, COL_TEXT, text, UI_LEFT);
+    info_meta(&g, in, text, sizeof(text));
+    UiTextFit(UI_REGULAR, 13, 380, text, text, sizeof(text));
+    UiTextShadowed(UI_REGULAR, 13, 66, by + 390, D3DCOLOR_ARGB(255, 220, 224, 232), text, UI_LEFT);
+    shift_pop();
+    for (k = 0; k < 6 && s_sel + 1 + k < n; k++)
+    {
+        // the next ones come in from the right when the chosen one changes, one after the other
+        const Game &o = s_games[s_view[s_sel + 1 + k]];
+        const float tx = tiles[k][0], ty = by + tiles[k][1], tw = tiles[k][2], th = tiles[k][3];
+        const float qk = ease01((UiTime() - s_selAt - k * 0.03f) / 0.25f);
+        shift_push(30 * (1.0f - qk), 0, qk);
+        cover_tile(o, tx, ty, tw, th, UiPanelRadius(6));
+        UiRoundRect(tx, ty + th - 64, tw, 64, 0, D3DCOLOR_ARGB(0, 0, 0, 0), D3DCOLOR_ARGB(210, 0, 0, 0));
+        UiTextFit(UI_BOLD, 13, tw - 24, o.name, text, sizeof(text));
+        UiText(UI_BOLD, 13, tx + 12, ty + th - 18, COL_TEXT, text, UI_LEFT);
+        shift_pop();
+    }
+    _snprintf(text, sizeof(text) - 1, UI_CH_LCHEVRON "  %d / %d  " UI_CH_RCHEVRON, s_sel + 1, n);
+    text[sizeof(text) - 1] = 0;
+    UiText(UI_REGULAR, 13, 48, by + 452, COL_DIM, text, UI_LEFT);
 }
 
 #define CINEMA_PH 330.0f
@@ -1515,39 +2037,112 @@ static void view_wheel(float top)
     selected_line(s_games[s_view[s_sel]], UI_WIDTH * 0.5f, 570, UI_CENTER);
 }
 
-// Two columns of names, ten each, with the genre's symbol and the score; the cover big on the right.
+// "Tabla": a row a game - its small cover, name, genre, year, score, last played - under the columns' names; the
+// chosen row taller, its cover bigger.
 static void view_compact(float top)
 {
-    const int n = (int)s_view.size(), page = s_sel / 20;
-    char text[160];
-    int k;
-    for (k = page * 20; k < n && k < page * 20 + 20; k++)
+    static const char *const heads[5] = { "NOMBRE", "G\xC3\x89NERO", "A\xC3\x91O", "NOTA", "\xC3\x9ALTIMA VEZ" };
+    static const float cols[5] = { 110, 560, 720, 820, 980 };
+    const int n = (int)s_view.size(), rows = 10;
+    int first = s_sel > 4 ? s_sel - 4 : 0, k;
+    float y = top + 15;
+    char text[160], ago[32];
+    if (first > n - rows) first = n - rows > 0 ? n - rows : 0;
+    for (k = 0; k < 5; k++) UiText(UI_BOLD, 11, cols[k], top - 7, COL_DIM, heads[k], UI_LEFT);
+    UiRect(48, top + 5, UI_WIDTH - 96, 1, D3DCOLOR_ARGB(70, 255, 255, 255));
+    for (k = first; k < n && k < first + rows; k++)
     {
         const Game &g = s_games[s_view[k]];
-        const int col = (k - page * 20) / 10, row = (k - page * 20) % 10;
-        const float x = 48 + col * 420.0f, y = top + 14 + row * 46.0f;
-        const char *en = NULL;
-        int score = 0;
-        if (k == s_sel) DrawSelectRow(x, y, 404, 40);
-        if (game_genre_score(g.titleId, &en, &score) && en && en[0]) LLGenreIcon(en, x + 16, y + 20, COL_DIM, AccentColor(255));
-        else UiCircle(x + 22, y + 20, 4, COL_LINE);
-        UiTextFit(k == s_sel ? UI_BOLD : UI_REGULAR, 15, 300, g.name, text, sizeof(text));
-        UiText(k == s_sel ? UI_BOLD : UI_REGULAR, 15, x + 40, y + 20, g.hidden ? COL_DIM : COL_TEXT, text, UI_LEFT);
-        if (score > 0)
+        GameFacts facts;
+        const GameFacts *si = game_facts(g.titleId, &facts) ? &facts : NULL;
+        const int sel = k == s_sel;
+        const float rh = sel ? 64.0f : 44.0f, nudge = 8 * sel_near(k);
+        float x, cy, w, h, dy, a = slot_in(k - first, &dy);
+        if (sel) DrawSelectRow(48, y, UI_WIDTH - 96, rh);
+        shift_push(-dy, 0, a);
+        cover_fit(g, 64, y + 3, sel ? 42.0f : 30.0f, rh - 6, &x, &cy, &w, &h);
+        draw_cover(g, x, cy, w, h, 0, 0);
+        UiTextFit(sel ? UI_BOLD : UI_REGULAR, sel ? 16.0f : 14.0f, 430, g.name, text, sizeof(text));
+        UiText(sel ? UI_BOLD : UI_REGULAR, sel ? 16.0f : 14.0f, cols[0] + nudge, y + rh * 0.5f, g.hidden ? COL_DIM : COL_TEXT, text, UI_LEFT);
+        if (si)
         {
-            _snprintf(text, sizeof(text) - 1, "%.1f", score / 4.0f);
-            text[sizeof(text) - 1] = 0;
-            UiText(UI_BOLD, 12, x + 392, y + 20, D3DCOLOR_ARGB(255, 255, 205, 70), text, UI_RIGHT);
+            UiTextFit(UI_REGULAR, 13, 150, si->genre, text, sizeof(text));
+            UiText(UI_REGULAR, 13, cols[1], y + rh * 0.5f, COL_DIM, text, UI_LEFT);
+            UiText(UI_REGULAR, 13, cols[2], y + rh * 0.5f, COL_DIM, si->year, UI_LEFT);
+            if (si->score > 0) LLStars(cols[3], y + rh * 0.5f, 13, si->score * 5, 1.0f);
         }
+        format_ago(g.lastPlayed, ago, sizeof(ago));
+        UiText(UI_REGULAR, 13, cols[4], y + rh * 0.5f, COL_DIM, ago, UI_LEFT);
+        shift_pop();
+        y += rh + 4;
     }
+}
+
+// "Columnas": three columns of nine (a small cover, the name, genre and year); the chosen game's card on the right.
+static void view_columns(float top)
+{
+    const int n = (int)s_view.size(), page = s_sel / 27;
+    const Game &g = s_games[s_view[s_sel]];
+    const SsInfo *in = game_info(&g);
+    const float q = ease01((UiTime() - s_selAt) / 0.25f);
+    char text[160], ago[32];
+    int k;
+    for (k = page * 27; k < n && k < page * 27 + 27; k++)
     {
-        const Game &g = s_games[s_view[s_sel]];
+        const Game &o = s_games[s_view[k]];
+        GameFacts facts;
+        const GameFacts *si = game_facts(o.titleId, &facts) ? &facts : NULL;
+        const int slot = k - page * 27, sel = k == s_sel;
+        const float x = 48 + (slot / 9) * 292.0f + 6 * sel_near(k), y = top - 11 + (slot % 9) * 56.0f;
+        float cx, cy, w, h, dy, a = slot_in(slot, &dy);
+        if (sel) DrawSelectRow(48 + (slot / 9) * 292.0f - 6, y - 4, 286, 52);
+        shift_push(-dy, 0, a);
+        cover_fit(o, x, y, 32, 44, &cx, &cy, &w, &h);
+        draw_cover(o, cx, cy, w, h, 0, 0);
+        UiTextFit(sel ? UI_BOLD : UI_REGULAR, 14, 220, o.name, text, sizeof(text));
+        UiText(sel ? UI_BOLD : UI_REGULAR, 14, x + 44, y + 15, o.hidden ? COL_DIM : COL_TEXT, text, UI_LEFT);
+        if (si && (si->genre[0] || si->year[0]))
+        {
+            _snprintf(text, sizeof(text) - 1, si->genre[0] && si->year[0] ? "%s  " UI_CH_MIDDOT "  %s" : "%s%s", si->genre, si->year);
+            text[sizeof(text) - 1] = 0;
+            UiTextFit(UI_REGULAR, 11, 220, text, text, sizeof(text));
+            UiText(UI_REGULAR, 11, x + 44, y + 34, COL_DIM, text, UI_LEFT);
+        }
+        shift_pop();
+    }
+    // the card
+    {
+        const float cx0 = 930, cy0 = top - 15, cw0 = 302, chh0 = 524;
         float x, y, w, h;
-        cover_fit(g, 900, top + 14, 300, 421, &x, &y, &w, &h);
-        draw_cover(g, x, top + 14, w, h, 0, 0);
-        _snprintf(text, sizeof(text) - 1, "%d / %d", s_sel + 1, n);
-        text[sizeof(text) - 1] = 0;
-        UiText(UI_REGULAR, 13, 900, top + 456, COL_DIM, text, UI_LEFT);
+        UiRoundRect(cx0, cy0, cw0, chh0, UiPanelRadius(14), D3DCOLOR_ARGB(225, 20, 24, 36), D3DCOLOR_ARGB(225, 16, 19, 28));
+        game_picture(g, cx0, cy0, cw0, 170, UiPanelRadius(14));
+        shift_push(0, 10 * (1.0f - q), q);
+        cover_fit(g, cx0 + 20, cy0 + 104, 110, 154, &x, &y, &w, &h);
+        UiShadow(x + 4, y + 8, w, h, 6, 18, D3DCOLOR_ARGB(170, 0, 0, 0));
+        draw_cover(g, x, y, w, h, 0, 0);
+        UiTextFit(UI_BOLD, 20, cw0 - 40, g.name, text, sizeof(text));
+        UiText(UI_BOLD, 20, cx0 + 20, cy0 + 288, COL_TEXT, text, UI_LEFT);
+        info_meta(&g, in, text, sizeof(text));
+        UiTextFit(UI_REGULAR, 13, cw0 - 40, text, text, sizeof(text));
+        UiText(UI_REGULAR, 13, cx0 + 20, cy0 + 314, COL_DIM, text, UI_LEFT);
+        if (in && in->score > 0) LLStars(cx0 + 20, cy0 + 340, 14, in->score * 5, 1.0f);
+        {
+            const char *rowsTxt[4][2];
+            char plays[16];
+            _snprintf(plays, sizeof(plays) - 1, "%d", g.plays);
+            plays[sizeof(plays) - 1] = 0;
+            format_ago(g.lastPlayed, ago, sizeof(ago));
+            rowsTxt[0][0] = "Partidas"; rowsTxt[0][1] = plays;
+            rowsTxt[1][0] = "\xC3\x9A" "ltima vez"; rowsTxt[1][1] = ago;
+            rowsTxt[2][0] = "Jugadores"; rowsTxt[2][1] = in && in->players[0] ? in->players : "-";
+            rowsTxt[3][0] = "Favorito"; rowsTxt[3][1] = g.fav ? "S\xC3\xAD" : "No";
+            for (k = 0; k < 4; k++)
+            {
+                UiText(UI_REGULAR, 13, cx0 + 20, cy0 + 380 + k * 30, COL_DIM, rowsTxt[k][0], UI_LEFT);
+                UiText(UI_BOLD, 13, cx0 + cw0 - 20, cy0 + 380 + k * 30, COL_TEXT, rowsTxt[k][1], UI_RIGHT);
+            }
+        }
+        shift_pop();
     }
 }
 
@@ -1557,6 +2152,7 @@ static void draw_library(void)
     const float top = 111;
     char status[96];
     OnlineGet(&s_band);   // (the header's "en línea" pill)
+    if (s_sel != s_selSeen) { s_selPrev = s_selSeen; s_selSeen = s_sel; s_selAt = UiTime(); }
     if (!n)
     {
         LibStatus st;
@@ -1568,21 +2164,34 @@ static void draw_library(void)
                s_tab == TAB_ALL ? "Agrega carpetas en START > Escanear y scrapear" : "LB / RB para cambiar de pesta\xC3\xB1" "a", UI_CENTER);
     }
     else
+    {
+        const int v = g_settings.view, own = v == VIEW_GRID || v == VIEW_LIST || v == VIEW_ROWS || v == VIEW_COMPACT ||
+                                             v == VIEW_TILES || v == VIEW_COLUMNS;
+        if (!own)
+        {
+            float dy;
+            const float a = slot_in(0, &dy);
+            UiSetShift(0, dy, a);
+        }
         switch (g_settings.view)
         {
         case VIEW_GRID: view_grid(top); break;
         case VIEW_LIST: view_list(top); break;
         case VIEW_SPOTLIGHT: view_spotlight(top); break;
-        case VIEW_SHELF: view_shelf(top); break;
-        case VIEW_ROWS: view_rows(top); break;
+        case VIEW_ROWS: view_gallery(top); break;
+        case VIEW_TILES: view_tiles(top); break;
+        case VIEW_METRO: view_metro(top); break;
+        case VIEW_COLUMNS: view_columns(top); break;
         case VIEW_MOSAIC: view_mosaic(top); break;
         case VIEW_CINEMA: view_cinema(top); break;
         case VIEW_WHEEL: view_wheel(top); break;
         case VIEW_COMPACT: view_compact(top); break;
+        case VIEW_BOX3D: view_box3d(300.0f); break;
         default: view_carousel(300.0f); break;
         }
+        UiSetShift(0, 0, 1);
+    }
     status_line(status, sizeof(status));
-    trigger_bar();
     DrawFooter("A:Jugar|Y:Detalles|X:Favorito|BACK:Vista|START:Ajustes", status[0] ? status : NULL);
 }
 
@@ -1603,8 +2212,8 @@ static void details_info_draw(const Game *g)
     _snprintf(tid, sizeof(tid) - 1, "%08X", g->titleId);
     tid[sizeof(tid) - 1] = 0;
     format_ago(g->lastPlayed, ago, sizeof(ago));
-    _snprintf(cover, sizeof(cover) - 1, "%s", g->coverLocked ? "Elegida a mano" : c && c->tex ? "Encontrada" : g->scraped == SCRAPE_MISSING ? "No encontrada" :
-                                              g->scraped == SCRAPE_NONE ? "Pendiente" : "Encontrada");
+    _snprintf(cover, sizeof(cover) - 1, "%s", g->coverLocked ? L("Elegida a mano") : c && c->tex ? L("Encontrada") : g->scraped == SCRAPE_MISSING ? L("No encontrada") :
+                                              g->scraped == SCRAPE_NONE ? L("Pendiente") : L("Encontrada"));
     cover[sizeof(cover) - 1] = 0;
     UiTextFit(UI_BOLD, 14, 420, g->path, pathFit, sizeof(pathFit));
     rows[0][0] = "Title ID"; rows[0][1] = tid;
@@ -1740,7 +2349,7 @@ static void draw_details(void)
         }
         else UiText(UI_REGULAR, 14, 350, 400, COL_DIM, in ? "Sin descripci\xC3\xB3n en ScreenScraper" : "Sin informaci\xC3\xB3n todav\xC3\xAD" "a", UI_LEFT);
         format_ago(g->lastPlayed, ago, sizeof(ago));
-        if (g->plays) _snprintf(text, sizeof(text) - 1, "Jugado %d %s  " UI_CH_MIDDOT "  %s", g->plays, g->plays == 1 ? "vez" : "veces", ago);
+        if (g->plays) _snprintf(text, sizeof(text) - 1, L("Jugado %d %s  " UI_CH_MIDDOT "  %s"), g->plays, g->plays == 1 ? L("vez") : L("veces"), ago);
         else _snprintf(text, sizeof(text) - 1, "Todav\xC3\xAD" "a no lo has jugado desde LAUNCH");
         text[sizeof(text) - 1] = 0;
         UiText(UI_REGULAR, 13, 350, 540, COL_DIM, text, UI_LEFT);
@@ -1795,7 +2404,7 @@ static void temps_tick(void)
 // The fans as the console leaves LAUNCH (a game, a dashboard): back to the SMC's own control when asked.
 static void fans_on_exit(void)
 {
-    if (g_settings.fanMode && g_settings.fanRestore) FanAuto();
+    if (!g_settings.fanMode || g_settings.fanRestore) FanRelease();
 }
 
 enum { FAN_MODE = 0, FAN_PROFILE, FAN_CPU, FAN_GPU, FAN_SAFETY, FAN_RESTORE, FAN_ATSTART, FAN_ROWS };
@@ -1853,7 +2462,7 @@ void FanRowValue(int row, char *value, int size, float *bar)
     *bar = -1;
     switch (row)
     {
-    case FAN_MODE: _snprintf(value, size - 1, "%s", s->fanMode ? "Manual" : "Autom\xC3\xA1tico (la consola)"); break;
+    case FAN_MODE: _snprintf(value, size - 1, "%s", s->fanMode ? L("Manual") : L("Autom\xC3\xA1tico (la consola)")); break;
     case FAN_PROFILE:
         if (s->fanProfile < 4) _snprintf(value, size - 1, "%s (%d %%)", s_fanProfileNames[s->fanProfile], s_fanProfiles[s->fanProfile][0]);
         else _snprintf(value, size - 1, "%s", s_fanProfileNames[4]);
@@ -1861,11 +2470,11 @@ void FanRowValue(int row, char *value, int size, float *bar)
     case FAN_CPU: _snprintf(value, size - 1, "%d %%", s->fanCpu); if (s->fanMode) *bar = s->fanCpu / 100.0f; break;
     case FAN_GPU: _snprintf(value, size - 1, "%d %%", s->fanGpu); if (s->fanMode) *bar = s->fanGpu / 100.0f; break;
     case FAN_SAFETY:
-        if (s->fanSafety) _snprintf(value, size - 1, "Al llegar a %d %s: 100 %%", temp_shown((float)s->tempWarn), s->tempUnit ? "F" : "C");
+        if (s->fanSafety) _snprintf(value, size - 1, L("Al llegar a %d %s: 100 %%"), temp_shown((float)s->tempWarn), s->tempUnit ? L("F") : L("C"));
         else _snprintf(value, size - 1, "Apagada");
         break;
-    case FAN_RESTORE: _snprintf(value, size - 1, "%s", s->fanRestore ? "Volver a autom\xC3\xA1tico" : "Mantener"); break;
-    default: _snprintf(value, size - 1, "%s", s->fanAtStart ? "S\xC3\xAD" : "No"); break;
+    case FAN_RESTORE: _snprintf(value, size - 1, "%s", s->fanRestore ? L("Volver a autom\xC3\xA1tico") : L("Mantener")); break;
+    default: _snprintf(value, size - 1, "%s", s->fanAtStart ? L("S\xC3\xAD") : L("No")); break;
     }
     value[size - 1] = 0;
 }
@@ -1882,7 +2491,7 @@ const char *FanStatusLine(int *hot)
     static char text[96];
     *hot = s_fanHot;
     if (s_fanHot) strcpy(text, "Ventiladores al 100 % (temperatura alta)");
-    else if (g_settings.fanMode) _snprintf(text, sizeof(text) - 1, "Ventilador CPU %d %%  " UI_CH_MIDDOT "  GPU %d %%  (manual)", g_settings.fanCpu, g_settings.fanGpu);
+    else if (g_settings.fanMode) _snprintf(text, sizeof(text) - 1, L("Ventilador CPU %d %%  " UI_CH_MIDDOT "  GPU %d %%  (manual)"), g_settings.fanCpu, g_settings.fanGpu);
     else strcpy(text, "Control autom\xC3\xA1tico de la consola");
     text[sizeof(text) - 1] = 0;
     return text;
@@ -1898,7 +2507,7 @@ void FanGraphDraw(float gx, float gy, float gw, float gh)
         const float wy = gy + gh - 10 - (g_settings.tempWarn - 30) * (gh - 20) / 60.0f;
         char t[16];
         UiRect(gx + 10, wy, gw - 20, 1, D3DCOLOR_ARGB(200, 240, 90, 80));
-        _snprintf(t, sizeof(t) - 1, "%d %s", temp_shown((float)g_settings.tempWarn), g_settings.tempUnit ? "F" : "C");
+        _snprintf(t, sizeof(t) - 1, "%d %s", temp_shown((float)g_settings.tempWarn), g_settings.tempUnit ? L("F") : L("C"));
         t[sizeof(t) - 1] = 0;
         UiText(UI_BOLD, 11, gx + gw - 12, wy - 8, D3DCOLOR_ARGB(255, 240, 90, 80), t, UI_RIGHT);
     }
@@ -1917,7 +2526,7 @@ void FanGraphDraw(float gx, float gy, float gw, float gh)
 }
 
 // ---- Search (START > Buscar, or the right stick's button) ----
-struct SearchInfo { DWORD titleId; char dev[64], pub[64], genre[48], genreEn[48]; int score; };
+struct SearchInfo { DWORD titleId; char dev[64], pub[64], genre[48], genreEn[48], year[8]; int score; };
 static std::vector<SearchInfo> s_searchIndex;   // ScreenScraper's developer and genre of each game (built on a thread)
 static volatile LONG s_searchIndexReady;
 static char s_search[64];
@@ -1947,6 +2556,7 @@ static DWORD WINAPI search_index_thread(LPVOID p)
             strncpy(si.genre, g, sizeof(si.genre) - 1);
             if (en) strncpy(si.genreEn, en, sizeof(si.genreEn) - 1);
             si.score = info.score;
+            strncpy(si.year, info.year, sizeof(si.year) - 1);
         }
         s_searchIndex.push_back(si);
     }
@@ -1968,6 +2578,21 @@ static void search_index_build(void)
     XSetThreadProcessor(t, 1);
     ResumeThread(t);
     CloseHandle(t);
+}
+
+static int game_facts(DWORD titleId, GameFacts *out)
+{
+    int k;
+    if (!s_searchIndexReady) return 0;
+    for (k = 0; k < (int)s_searchIndex.size(); k++)
+        if (s_searchIndex[k].titleId == titleId)
+        {
+            memcpy(out->genre, s_searchIndex[k].genre, sizeof(out->genre));
+            memcpy(out->year, s_searchIndex[k].year, sizeof(out->year));
+            out->score = s_searchIndex[k].score;
+            return 1;
+        }
+    return 0;
 }
 
 static int game_genre_score(DWORD titleId, const char **genreEn, int *score)
@@ -2127,7 +2752,7 @@ static void draw_search(void)
     UiPanel(48, 86, UI_WIDTH - 96, 50, 25);
     UiRoundRing(48, 86, UI_WIDTH - 96, 50, UiPanelRadius(25), 2, AccentColor(255));
     UiText(UI_BOLD, 20, 80, 111, s_search[0] ? COL_TEXT : COL_DIM, s_search[0] ? s_search : "Escribe con Y" UI_CH_ELLIPSIS, UI_LEFT);
-    _snprintf(text, sizeof(text) - 1, "%d resultado%s", n, n == 1 ? "" : "s");
+    _snprintf(text, sizeof(text) - 1, n == 1 ? L("%d resultado") : L("%d resultados"), n);
     text[sizeof(text) - 1] = 0;
     UiText(UI_REGULAR, 14, UI_WIDTH - 76, 111, COL_DIM, text, UI_RIGHT);
     first = s_searchSel / cols > 0 ? (s_searchSel / cols - 1) * cols : 0;
@@ -2185,8 +2810,12 @@ static void activity_load(void)
     fclose(f);
 }
 
-// At start: the game launched last time, its session closed (its time: from then to now, at most 8 hours - the
-// console may have been off; less than a minute is not a session).
+// At start: the game launched last time, its session closed. The console tells how long it has been on: still on since
+// the launch (the game left back to LAUNCH), the time from then to now, at most SESSION_MAX; turned off or restarted
+// since (when the game ended is not known), at most SESSION_OFF_MAX. Less than a minute is not a session. Sessions kept
+// longer than SESSION_MAX (counted before these limits) are cut to it.
+#define SESSION_MAX (4 * 3600)
+#define SESSION_OFF_MAX 3600
 static void activity_startup(void)
 {
     FILE *f = fopen(PENDING_FILE, "r");
@@ -2195,14 +2824,39 @@ static void activity_startup(void)
     {
         if (fscanf(f, "%lu %lx", &start, &tid) == 2 && now > start && now - start >= 60)
         {
-            FILE *a = fopen(ACTIVITY_FILE, "a");
-            DWORD secs = now - start > 8 * 3600 ? 8 * 3600 : now - start;
-            if (a) { fprintf(a, "%lu\t%08lX\t%lu\n", start, tid, secs); fclose(a); }
+            const DWORD upSecs = GetTickCount() / 1000, elapsed = now - start;
+            const int restarted = elapsed > upSecs + 60;   // the console started after the game did
+            DWORD secs = elapsed;
+            if (restarted)
+            {
+                // it played at most until the console was turned off (before it started again)
+                const DWORD before = now - upSecs > start ? now - upSecs - start : 0;
+                secs = before < SESSION_OFF_MAX ? before : SESSION_OFF_MAX;
+            }
+            else if (secs > SESSION_MAX) secs = SESSION_MAX;
+            H64_INFO("[activity] %08lX: %lu s counted (%lu s since its launch, the console %s)", tid, secs, elapsed, restarted ? "restarted" : "kept on");
+            if (secs >= 60)
+            {
+                FILE *a = fopen(ACTIVITY_FILE, "a");
+                if (a) { fprintf(a, "%lu\t%08lX\t%lu\n", start, tid, secs); fclose(a); }
+            }
         }
         fclose(f);
         DeleteFileA(PENDING_FILE);
     }
     activity_load();
+    {
+        // the sessions kept before the limits: cut to them (once: then none is longer)
+        int i, cut = 0;
+        for (i = 0; i < (int)s_sessions.size(); i++)
+            if (s_sessions[i].seconds > SESSION_MAX) { s_sessions[i].seconds = SESSION_MAX; cut++; }
+        if (cut && (f = fopen(ACTIVITY_FILE, "w")) != NULL)
+        {
+            for (i = 0; i < (int)s_sessions.size(); i++) fprintf(f, "%lu\t%08lX\t%lu\n", s_sessions[i].start, s_sessions[i].titleId, s_sessions[i].seconds);
+            fclose(f);
+            H64_INFO("[activity] %d sessions cut to %d h", cut, SESSION_MAX / 3600);
+        }
+    }
 }
 
 static void activity_launch(DWORD titleId)
@@ -2215,8 +2869,8 @@ static void activity_launch(DWORD titleId)
 
 static void format_hours(DWORD secs, char *out, int size)
 {
-    if (secs >= 3600) _snprintf(out, size - 1, "%lu h %lu min", secs / 3600, secs % 3600 / 60);
-    else _snprintf(out, size - 1, "%lu min", secs / 60);
+    if (secs >= 3600) _snprintf(out, size - 1, L("%lu h %lu min"), secs / 3600, secs % 3600 / 60);
+    else _snprintf(out, size - 1, L("%lu min"), secs / 60);
     out[size - 1] = 0;
 }
 
@@ -2253,7 +2907,7 @@ static void draw_activity(void)
         format_hours(total, vals[0], 32);
         format_hours(week, vals[1], 32);
         _snprintf(vals[2], 31, "%d", games);
-        _snprintf(vals[3], 31, "%d d\xC3\xAD" "a%s", streak, streak == 1 ? "" : "s");
+        _snprintf(vals[3], 31, streak == 1 ? L("%d d\xC3\xAD" "a") : L("%d d\xC3\xAD" "as"), streak);
         for (i = 0; i < 4; i++)
         {
             UiPanel(48 + i * 300.0f, 128, 284, 86, 14);
@@ -2343,8 +2997,8 @@ static void draw_saver(void)
     UiTextShadowed(UI_BOLD, 64, UI_WIDTH * 0.5f, 590, D3DCOLOR_ARGB(255, 230, 235, 245), clock, UI_CENTER);
     {
         OnlineState *on = &s_band;
-        if (on->ok) _snprintf(text, sizeof(text) - 1, "%s %d de %s  " UI_CH_MIDDOT "  %d en LAIKA Online", days[st.wDayOfWeek % 7], st.wDay, months[(st.wMonth + 11) % 12], on->online);
-        else _snprintf(text, sizeof(text) - 1, "%s %d de %s", days[st.wDayOfWeek % 7], st.wDay, months[(st.wMonth + 11) % 12]);
+        if (on->ok) _snprintf(text, sizeof(text) - 1, L("%s %d de %s  " UI_CH_MIDDOT "  %d en LAIKA Online"), L(days[st.wDayOfWeek % 7]), st.wDay, L(months[(st.wMonth + 11) % 12]), on->online);
+        else _snprintf(text, sizeof(text) - 1, L("%s %d de %s"), L(days[st.wDayOfWeek % 7]), st.wDay, L(months[(st.wMonth + 11) % 12]));
         text[sizeof(text) - 1] = 0;
     }
     UiText(UI_REGULAR, 16, UI_WIDTH * 0.5f, 642, D3DCOLOR_ARGB(255, 140, 150, 170), text, UI_CENTER);
@@ -2378,9 +3032,9 @@ static void notices_update(void)
                     memset(&n, 0, sizeof(n));
                     strncpy(n.who, now.room[i].host, sizeof(n.who) - 1);
                     n.avatar = now.room[i].avatar;
-                    _snprintf(n.title, sizeof(n.title) - 1, "%s abri\xC3\xB3 una sala", now.room[i].host);
+                    _snprintf(n.title, sizeof(n.title) - 1, L("%s abri\xC3\xB3 una sala"), now.room[i].host);
                     _snprintf(n.sub, sizeof(n.sub) - 1, "%s  " UI_CH_MIDDOT "  %d/%d  " UI_CH_MIDDOT "  %s", now.room[i].game, now.room[i].players, now.room[i].size,
-                              now.room[i].locked ? "Con clave" : "Abierta");
+                              now.room[i].locked ? L("Con clave") : L("Abierta"));
                     n.join = 1;
                     s_notices.push_back(n);
                 }
@@ -2410,8 +3064,8 @@ static void notices_update(void)
                     memset(&n, 0, sizeof(n));
                     strncpy(n.who, now.user[i].name, sizeof(n.who) - 1);
                     n.avatar = now.user[i].avatar;
-                    _snprintf(n.title, sizeof(n.title) - 1, "%s se conect\xC3\xB3", now.user[i].name);
-                    _snprintf(n.sub, sizeof(n.sub) - 1, "%s", now.user[i].status[0] ? now.user[i].status : "En el lobby de LAIKA 64");
+                    _snprintf(n.title, sizeof(n.title) - 1, L("%s se conect\xC3\xB3"), now.user[i].name);
+                    _snprintf(n.sub, sizeof(n.sub) - 1, "%s", now.user[i].status[0] ? now.user[i].status : L("En el lobby de LAIKA 64"));
                     s_notices.push_back(n);
                 }
             }
@@ -2517,29 +3171,29 @@ static void menu_sub(int i, char *out, int size)
         static WeatherCity wc[WEATHER_MAX_CITIES];
         if (WeatherGet(wc) && wc[0].ok)
             _snprintf(out, size - 1, "%s  %d %s  " UI_CH_MIDDOT "  %s", wc[0].name, (int)floorf((g_settings.tempUnit ? wc[0].temp * 9 / 5 + 32 : wc[0].temp) + 0.5f),
-                      g_settings.tempUnit ? "F" : "C", WeatherText(wc[0].code));
+                      g_settings.tempUnit ? L("F") : L("C"), WeatherText(wc[0].code));
         else _snprintf(out, size - 1, "A\xC3\xB1" "ade tu ciudad");
         break;
     }
     case MENU_SEARCH: _snprintf(out, size - 1, "Nombre, g\xC3\xA9nero, Title ID"); break;
-    case MENU_FILES: _snprintf(out, size - 1, "%s", FtpAddress()[0] ? "Explorador y FTP" : "Explorador"); break;
+    case MENU_FILES: _snprintf(out, size - 1, "%s", FtpAddress()[0] ? L("Explorador y FTP") : L("Explorador")); break;
     case MENU_ONLINE:
-        if (on->ok) _snprintf(out, size - 1, "%d en l\xC3\xAD" "nea  " UI_CH_MIDDOT "  %d salas", on->online, on->roomCount);
+        if (on->ok) _snprintf(out, size - 1, L("%d en l\xC3\xAD" "nea  " UI_CH_MIDDOT "  %d salas"), on->online, on->roomCount);
         else _snprintf(out, size - 1, "Jugadores y salas");
         break;
     case MENU_ACTIVITY: _snprintf(out, size - 1, "Tiempo jugado"); break;
     case MENU_SCAN:
         LibGetStatus(&st);
-        _snprintf(out, size - 1, "%s", st.phase == LIB_SCRAPING ? "Scrapeando ahora" : st.phase == LIB_SCANNING ? "Escaneando ahora" : "Rutas y portadas");
+        _snprintf(out, size - 1, "%s", st.phase == LIB_SCRAPING ? L("Scrapeando ahora") : st.phase == LIB_SCANNING ? L("Escaneando ahora") : L("Rutas y portadas"));
         break;
     case MENU_UPDATES:
     {
         int n = menu_new_tus();
-        if (n > 0) _snprintf(out, size - 1, "%d TU nuevos", n);
+        if (n > 0) _snprintf(out, size - 1, L("%d TU nuevos"), n);
         else _snprintf(out, size - 1, "Title Updates (XboxUnity)");
         break;
     }
-    case MENU_HIDDEN: _snprintf(out, size - 1, "%d ocultos  " UI_CH_MIDDOT "  %s", hidden_count(), g_settings.showHidden ? "se muestran" : "no se muestran"); break;
+    case MENU_HIDDEN: _snprintf(out, size - 1, L("%d ocultos  " UI_CH_MIDDOT "  %s"), hidden_count(), g_settings.showHidden ? L("se muestran") : L("no se muestran")); break;
     case MENU_SYSTEM: _snprintf(out, size - 1, "Ajustes, ventiladores, consola"); break;
     }
     out[size - 1] = 0;
@@ -2737,6 +3391,7 @@ static int path_games(const ScanPath &p)
 
 static void paths_changed(void)
 {
+    manual_lib();
     GamesSavePaths(s_paths);
     LibRequestScan(s_paths, s_games);
 }
@@ -2835,6 +3490,7 @@ static int scan_input(WORD b)
     else if (b & XINPUT_GAMEPAD_A) { s_scanPop = 1; s_scanPopSel = 0; }
     if (b & XINPUT_GAMEPAD_Y)
     {
+        manual_lib();
         LibRequestScan(s_paths, s_games);
         Toast("Escaneando todo" UI_CH_ELLIPSIS);
     }
@@ -2842,6 +3498,7 @@ static int scan_input(WORD b)
     {
         int i;
         for (i = 0; i < (int)s_games.size(); i++) s_games[i].scraped = SCRAPE_NONE;
+        manual_lib();
         scrape_new(0);
         Toast("Buscando todas las portadas de nuevo" UI_CH_ELLIPSIS);
     }
@@ -2868,7 +3525,7 @@ static void draw_pick(void)
         UiText(i == p->sel ? UI_BOLD : UI_REGULAR, 15, 96, y + 19, COL_TEXT, text, UI_LEFT);
         if (i < (int)s_pickCounts.size() && s_pickCounts[i] > 0)
         {
-            _snprintf(text, sizeof(text) - 1, "%d GOD / Arcade detectados", s_pickCounts[i]);
+            _snprintf(text, sizeof(text) - 1, L("%d GOD / Arcade detectados"), s_pickCounts[i]);
             text[sizeof(text) - 1] = 0;
             UiText(UI_REGULAR, 12, UI_WIDTH - 66, y + 19, COL_PLAYING, text, UI_RIGHT);
         }
@@ -2903,7 +3560,7 @@ static void draw_scan(void)
         UiTextFit(i == s_scanSel ? UI_BOLD : UI_REGULAR, 15, 430, s_paths[i].path, text, sizeof(text));
         UiText(i == s_scanSel ? UI_BOLD : UI_REGULAR, 15, 70, y + 22, COL_TEXT, text, UI_LEFT);
         if (s_paths[i].content) strcpy(text, "GOD / Arcade");
-        else _snprintf(text, sizeof(text) - 1, "Carpetas  " UI_CH_MIDDOT "  %d niveles", s_paths[i].depth);
+        else _snprintf(text, sizeof(text) - 1, L("Carpetas  " UI_CH_MIDDOT "  %d niveles"), s_paths[i].depth);
         text[sizeof(text) - 1] = 0;
         UiText(UI_REGULAR, 13, 520, y + 22, COL_DIM, text, UI_LEFT);
         _snprintf(text, sizeof(text) - 1, "%d", path_games(s_paths[i]));
@@ -2952,10 +3609,10 @@ static void draw_scan(void)
 
     y = 426;
     UiPanel(790, y, 442, 170, 12);
-    if (st.phase == LIB_SCANNING) _snprintf(text, sizeof(text) - 1, "Escaneando" UI_CH_ELLIPSIS " %ld carpetas", st.folders);
-    else if (st.phase == LIB_SCRAPING) _snprintf(text, sizeof(text) - 1, "Scrapeando" UI_CH_ELLIPSIS " %d / %d", st.done, st.total);
-    else if (st.total) _snprintf(text, sizeof(text) - 1, "Listo: %d portadas, %d sin portada", st.found, st.missing);
-    else _snprintf(text, sizeof(text) - 1, "%d juegos en la biblioteca", (int)s_games.size());
+    if (st.phase == LIB_SCANNING) _snprintf(text, sizeof(text) - 1, L("Escaneando" UI_CH_ELLIPSIS " %ld carpetas"), st.folders);
+    else if (st.phase == LIB_SCRAPING) _snprintf(text, sizeof(text) - 1, L("Scrapeando" UI_CH_ELLIPSIS " %d / %d"), st.done, st.total);
+    else if (st.total) _snprintf(text, sizeof(text) - 1, L("Listo: %d portadas, %d sin portada"), st.found, st.missing);
+    else _snprintf(text, sizeof(text) - 1, L("%d juegos en la biblioteca"), (int)s_games.size());
     text[sizeof(text) - 1] = 0;
     UiText(UI_BOLD, 16, 808, y + 24, COL_TEXT, text, UI_LEFT);
     if (st.online == 0) UiText(UI_REGULAR, 13, 808, y + 48, D3DCOLOR_ARGB(255, 240, 120, 100), "Sin conexi\xC3\xB3" "n a internet", UI_LEFT);
@@ -2966,7 +3623,7 @@ static void draw_scan(void)
         UiTextFit(UI_BOLD, 14, 400, st.current, text, sizeof(text));
         UiText(UI_BOLD, 14, 808, y + 102, COL_TEXT, text, UI_LEFT);
     }
-    _snprintf(text, sizeof(text) - 1, "Encontradas %d  " UI_CH_MIDDOT "  sin portada %d", st.found, st.missing);
+    _snprintf(text, sizeof(text) - 1, L("Encontradas %d  " UI_CH_MIDDOT "  sin portada %d"), st.found, st.missing);
     text[sizeof(text) - 1] = 0;
     UiText(UI_REGULAR, 13, 808, y + 140, COL_DIM, text, UI_LEFT);
     DrawFooter(s_scanPop ? "A:Cambiar|B:Cerrar" : "A:Editar|X:A\xC3\xB1" "adir ruta|Y:Escanear todo|RB:Portadas de nuevo|B:Volver", NULL);
@@ -2977,24 +3634,123 @@ enum { SCR_LIBRARY = 0, SCR_DETAILS, SCR_MENU, SCR_SCAN, SCR_FILES, SCR_ONLINE, 
        SCR_SYSTEM };
 static Settings s_settingsBefore;   // the settings as Ajustes opened (settings_done compares)
 
+// ---- RS: the music, as LAIKA 64 - up and down its volume (kept when let go), left and right the next track or the
+// one before (its name shown a moment) ----
+static float s_musicVolAt = -10.0f, s_musicNowAt = -100.0f;
+#define VOLBAR_SHOW 3.0f    // seconds shown after the last change
+#define VOLBAR_SLIDE 0.3f   // sliding in and out
+
+static void music_stick(void)
+{
+    static DWORD stepAt;
+    static int changed, side;
+    XINPUT_STATE ps;
+    int ry = 0, rx = 0, now;
+    if (XInputGetState(0, &ps) == ERROR_SUCCESS) { ry = ps.Gamepad.sThumbRY; rx = ps.Gamepad.sThumbRX; }
+    now = (rx > 20000 || rx < -20000) && abs(rx) > abs(ry) ? (rx > 0 ? 1 : -1) : 0;
+    if (now && now != side && !xb_audio_music_skip(now))
+    {
+        s_musicNowAt = UiTime();
+        s_musicVolAt = -100.0f;   // (the volume's card gives way)
+        xb_audio_ui_sound(now > 0 ? XB_SFX_VALUE_UP : XB_SFX_VALUE_DOWN);
+    }
+    side = now;
+    if ((ry > 20000 || ry < -20000) && abs(ry) > abs(rx))
+    {
+        const DWORD t = GetTickCount();
+        if (t - stepAt >= 70)
+        {
+            float shown = UiTime() - s_musicVolAt;
+            g_settings.musicVolume += ry > 0 ? 2 : -2;
+            if (g_settings.musicVolume < 0) g_settings.musicVolume = 0;
+            if (g_settings.musicVolume > 100) g_settings.musicVolume = 100;
+            xb_audio_set_music_volume(g_settings.musicVolume);
+            // the card comes in, or - already in - stays put
+            s_musicVolAt = shown >= 0 && shown < VOLBAR_SHOW + VOLBAR_SLIDE ? UiTime() - VOLBAR_SLIDE : UiTime();
+            s_musicNowAt = -100.0f;
+            stepAt = t;
+            changed = 1;
+        }
+    }
+    else if (changed)
+    {
+        changed = 0;
+        SettingsSave(&g_settings);
+    }
+}
+
+// The volume's card, or the track's name, sliding down from the top.
+static void music_bars(void)
+{
+    const float tv = UiTime() - s_musicVolAt, tn = UiTime() - s_musicNowAt, h = 46;
+    float a, y, w;
+    if (tv >= 0 && tv <= VOLBAR_SHOW + VOLBAR_SLIDE)
+    {
+        char num[16];
+        w = 300;
+        a = tv < VOLBAR_SLIDE ? tv / VOLBAR_SLIDE : tv > VOLBAR_SHOW ? 1.0f - (tv - VOLBAR_SHOW) / VOLBAR_SLIDE : 1.0f;
+        a = a * a * (3.0f - 2.0f * a);
+        y = -h + (24 + h) * a;
+        UiShadow((UI_WIDTH - w) * 0.5f, y + 6, w, h, 14, 24, D3DCOLOR_ARGB((int)(120 * a), 0, 0, 0));
+        UiRoundRect((UI_WIDTH - w) * 0.5f, y, w, h, 14, D3DCOLOR_ARGB((int)(230 * a), 33, 35, 46), D3DCOLOR_ARGB((int)(230 * a), 27, 29, 38));
+        LLIcon(UI_ICON_MUSIC, (UI_WIDTH - w) * 0.5f + 28, y + h * 0.5f, UiAlpha(COL_TEXT, a));
+        {
+            const float bx = (UI_WIDTH - w) * 0.5f + 54, bw = w - 54 - 70, by = y + h * 0.5f - 4;
+            UiRoundRect(bx, by, bw, 8, 4, D3DCOLOR_ARGB((int)(50 * a), 255, 255, 255), D3DCOLOR_ARGB((int)(35 * a), 255, 255, 255));
+            UiRoundRect(bx, by, bw * g_settings.musicVolume / 100.0f, 8, 4, AccentColor((int)(255 * a)), AccentColor((int)(255 * a)));
+        }
+        sprintf(num, "%d%%", g_settings.musicVolume);
+        UiText(UI_BOLD, 19, (UI_WIDTH + w) * 0.5f - 18, y + h * 0.5f, UiAlpha(COL_TEXT, a), num, UI_RIGHT);
+    }
+    else if (tn >= 0 && tn <= 3.0f + 0.25f)
+    {
+        char fit[96];
+        UiTextFit(UI_BOLD, 18, 560, xb_audio_music_now(), fit, sizeof(fit));
+        w = 90 + UiTextWidth(UI_REGULAR, 15, "Sonando") + UiTextWidth(UI_BOLD, 18, fit);
+        a = tn < 0.25f ? tn / 0.25f : tn > 3.0f ? 1.0f - (tn - 3.0f) / 0.25f : 1.0f;
+        a = a * a * (3.0f - 2.0f * a);
+        y = -h + (24 + h) * a;
+        UiShadow((UI_WIDTH - w) * 0.5f, y + 6, w, h, 14, 24, D3DCOLOR_ARGB((int)(120 * a), 0, 0, 0));
+        UiRoundRect((UI_WIDTH - w) * 0.5f, y, w, h, 14, D3DCOLOR_ARGB((int)(230 * a), 33, 35, 46), D3DCOLOR_ARGB((int)(230 * a), 27, 29, 38));
+        LLIcon(UI_ICON_MUSIC, (UI_WIDTH - w) * 0.5f + 28, y + h * 0.5f, AccentColor((int)(255 * a)));
+        UiText(UI_REGULAR, 15, (UI_WIDTH - w) * 0.5f + 54, y + h * 0.5f, UiAlpha(COL_DIM, a), "Sonando", UI_LEFT);
+        UiText(UI_BOLD, 18, (UI_WIDTH - w) * 0.5f + 64 + UiTextWidth(UI_REGULAR, 15, "Sonando"), y + h * 0.5f, UiAlpha(COL_TEXT, a), fit, UI_LEFT);
+    }
+}
+
 // ---- START's small menu (over the library, the details): Ajustes (the squares), LAIKA Launch again, the console again ----
-enum { QUICK_SETTINGS = 0, QUICK_RELAUNCH, QUICK_REBOOT, QUICK_COUNT };
-static int s_quickOpen, s_quickSel;
+// ---- START: configuraciones rápidas (the approved design B): the time and the console at a glance; four switches as
+// tiles; three bars; four choices; the actions in two rows (Ajustes and Archivos among them) ----
+enum { QUICK_SETTINGS = 0, QUICK_RELAUNCH, QUICK_REBOOT, QUICK_POWEROFF, QUICK_DASH, QUICK_COUNT };
+enum { QK_MUSIC = 0, QK_FTP, QK_DND, QK_BG, QK_FANS, QK_SETTINGS, QK_FILES, QK_POWERMENU, QK_COUNT };
+// "Apagar o reiniciar…": its short list
+enum { QP_OFF = 0, QP_REBOOT, QP_RELAUNCH, QP_COUNT };
+static int s_quickOpen, s_quickSel, s_quickPower, s_quickPowerSel;
 static float s_quickAt;
-static const char *const s_quickNames[QUICK_COUNT] = { "Ajustes", "Reiniciar LAIKA Launch", "Reiniciar consola" };
-static const char *const s_quickSubs[QUICK_COUNT] = { "Biblioteca, LAIKA Online, clima, sistema" UI_CH_ELLIPSIS, "Vuelve a abrir este dashboard",
-                                                      "Apaga y enciende la Xbox 360" };
-static const unsigned char s_quickIcons[QUICK_COUNT] = { UI_ICON_GEAR, UI_ICON_RESET, UI_ICON_POWER };
+static const char *const s_quickNames[QK_COUNT] = { "M\xC3\xBAsica", "FTP", "No molestar", "Fondo", "Ventiladores", "Ajustes", "Archivos",
+                                                    "Apagar o reiniciar" UI_CH_ELLIPSIS };
+static const unsigned char s_quickIcons[QK_COUNT] = { UI_ICON_MUSIC, UI_ICON_GLOBE, UI_ICON_CHAT, UI_ICON_TEXTURE, UI_ICON_SPEAKERS, UI_ICON_GEAR,
+                                                      UI_ICON_SAVE, UI_ICON_POWER };
+static const char *const s_quickPowerNames[QP_COUNT] = { "Apagar consola", "Reiniciar consola", "Reiniciar LAIKA Launch" };
+static const unsigned char s_quickPowerIcons[QP_COUNT] = { UI_ICON_POWER, UI_ICON_RESET, UI_ICON_RESET };
 
 static void quick_open(void)
 {
     s_quickOpen = 1;
-    s_quickSel = 0;
+    s_quickPower = 0;
+    s_quickSel = QK_MUSIC;
     s_quickAt = UiTime();
 }
 
 // Leaving LAUNCH tidily (the library and the settings saved, the fans given back, the pictures freed) before it
 // is started again or the console restarts.
+// Before a backup: the library and settings as they are now on disk.
+static void backup_flush(void)
+{
+    GamesSave(s_games);
+    SettingsSave(&g_settings);
+}
+
 static void leave_tidy(IDirect3DDevice9 *dev)
 {
     GamesSave(s_games);
@@ -3004,17 +3760,119 @@ static void leave_tidy(IDirect3DDevice9 *dev)
     UiImageFlush(dev);
 }
 
-// 1: A took a choice that leaves the library (Ajustes: the squares' page); the others never come back.
-static int quick_input(IDirect3DDevice9 *dev, WORD b)
+static void quick_leave(IDirect3DDevice9 *dev, int what);
+
+// The hidden games shown or not (START > Juegos ocultos).
+static void hidden_toggle(void)
 {
-    if (b & (XINPUT_GAMEPAD_B | XINPUT_GAMEPAD_START)) { s_quickOpen = 0; return 0; }
-    if (b & XINPUT_GAMEPAD_DPAD_DOWN) s_quickSel = (s_quickSel + 1) % QUICK_COUNT;
-    if (b & XINPUT_GAMEPAD_DPAD_UP) s_quickSel = (s_quickSel + QUICK_COUNT - 1) % QUICK_COUNT;
-    if (!(b & XINPUT_GAMEPAD_A)) return 0;
-    s_quickOpen = 0;
+    g_settings.showHidden = !g_settings.showHidden;
+    SettingsSave(&g_settings);
+    remember_selection();
+    build_view();
+    Toast(g_settings.showHidden ? "Juegos ocultos visibles" : "Juegos ocultos sin mostrar");
+}
+
+// Showing them asks the PIN first (parental control).
+static void hidden_ask(void)
+{
+    if (!g_settings.showHidden && ParentalNeeds(PA_HIDDEN, NULL)) PinOpen(PA_HIDDEN, NULL, 0);
+    else hidden_toggle();
+}
+
+static int quick_dnd(void) { return !g_settings.noticeRooms && !g_settings.noticeGames && !g_settings.noticePlayers; }
+
+// The fans' choice: the console's own control, or one of the four speeds.
+static int quick_fans(void) { return g_settings.fanMode ? 1 + (g_settings.fanProfile < 4 ? g_settings.fanProfile : 1) : 0; }
+
+// <- / -> on a row (also A on a choice: the next one).
+static void quick_change(int dir)
+{
+    Settings *s = &g_settings;
     switch (s_quickSel)
     {
-    case QUICK_SETTINGS: return 1;
+    case QK_MUSIC: if (xb_audio_music_skip(dir) != 0) Toast("No hay m\xC3\xBAsica sonando"); return;
+    case QK_FTP: SettingsRowChange(ROW_FTP, 1); return;
+    case QK_DND:
+    {
+        const int on = quick_dnd();
+        s->noticeRooms = s->noticeGames = s->noticePlayers = on;
+        return;
+    }
+    case QK_BG:
+        if (s->wallOn && UiWallpaperCount())
+        {
+            // the next or the last wallpaper
+            const int n = UiWallpaperCount(), at = UiWallpaperFind(s->wallFile);
+            strncpy(s->wallFile, UiWallpaperName(((at < 0 ? 0 : at) + dir + n) % n), sizeof(s->wallFile) - 1);
+            s->wallFile[sizeof(s->wallFile) - 1] = 0;
+            SettingsApply(s);
+        }
+        else SettingsRowChange(ROW_FX, dir);
+        return;
+    case QK_FANS:
+    {
+        const int to = (quick_fans() + dir + 5) % 5;
+        if (!to) { s->fanMode = 0; fan_apply(); }
+        else
+        {
+            s->fanProfile = (to - 2 + 4) % 4;   // FanRowChange steps it on to to - 1
+            FanRowChange(FAN_PROFILE, 1);
+        }
+        SettingsApply(s);
+        return;
+    }
+    }
+}
+
+// 1: Ajustes chosen, 2: Archivos (they leave the screen); the others are done here.
+static int quick_input(IDirect3DDevice9 *dev, WORD b)
+{
+    if (s_quickPower)
+    {
+        // the power list: B back to the panel
+        if (b & XINPUT_GAMEPAD_B) { s_quickPower = 0; return 0; }
+        if (b & XINPUT_GAMEPAD_START) { s_quickPower = s_quickOpen = 0; SettingsSave(&g_settings); return 0; }
+        if (b & XINPUT_GAMEPAD_DPAD_DOWN) s_quickPowerSel = (s_quickPowerSel + 1) % QP_COUNT;
+        if (b & XINPUT_GAMEPAD_DPAD_UP) s_quickPowerSel = (s_quickPowerSel + QP_COUNT - 1) % QP_COUNT;
+        if (b & XINPUT_GAMEPAD_A)
+        {
+            {
+                const int what = s_quickPowerSel == QP_OFF ? QUICK_POWEROFF : s_quickPowerSel == QP_REBOOT ? QUICK_REBOOT : QUICK_RELAUNCH;
+                s_quickPower = s_quickOpen = 0;
+                SettingsSave(&g_settings);
+                if (ParentalNeeds(PA_EXIT, NULL)) PinOpen(PA_EXIT, NULL, what);
+                else quick_leave(dev, what);
+            }
+        }
+        return 0;
+    }
+    if (b & (XINPUT_GAMEPAD_B | XINPUT_GAMEPAD_START)) { s_quickOpen = 0; SettingsSave(&g_settings); return 0; }
+    if (b & XINPUT_GAMEPAD_DPAD_DOWN) s_quickSel = (s_quickSel + 1) % QK_COUNT;
+    if (b & XINPUT_GAMEPAD_DPAD_UP) s_quickSel = (s_quickSel + QK_COUNT - 1) % QK_COUNT;
+    if (s_quickSel == QK_MUSIC)
+    {
+        // the music's card: A on or off, left / right another track, LB / RB the volume, X the order
+        if (b & (XINPUT_GAMEPAD_LEFT_SHOULDER | XINPUT_GAMEPAD_RIGHT_SHOULDER)) SettingsRowChange(ROW_MUSICVOL, (b & XINPUT_GAMEPAD_RIGHT_SHOULDER) ? 1 : -1);
+        if (b & XINPUT_GAMEPAD_X) SettingsRowChange(ROW_MUSICORDER, 1);
+        if (b & XINPUT_GAMEPAD_A) SettingsRowChange(ROW_MUSIC, 1);
+    }
+    if (s_quickSel < QK_SETTINGS && (b & (XINPUT_GAMEPAD_DPAD_LEFT | XINPUT_GAMEPAD_DPAD_RIGHT))) quick_change((b & XINPUT_GAMEPAD_DPAD_RIGHT) ? 1 : -1);
+    if (!(b & XINPUT_GAMEPAD_A) || s_quickSel == QK_MUSIC) return 0;
+    switch (s_quickSel)
+    {
+    case QK_SETTINGS: s_quickOpen = 0; SettingsSave(&g_settings); return 1;
+    case QK_FILES: s_quickOpen = 0; SettingsSave(&g_settings); return 2;
+    case QK_POWERMENU: s_quickPower = 1; s_quickPowerSel = 0; return 0;
+    }
+    quick_change(1);
+    return 0;
+}
+
+// Restarting LAUNCH or the console (QUICK_*).
+static void quick_leave(IDirect3DDevice9 *dev, int what)
+{
+    switch (what)
+    {
     case QUICK_RELAUNCH:
         H64_INFO("[main] LAIKA Launch started again");
         leave_tidy(dev);
@@ -3028,44 +3886,180 @@ static int quick_input(IDirect3DDevice9 *dev, WORD b)
         leave_tidy(dev);
         HalReturnToFirmware(1);
         break;
+    case QUICK_POWEROFF:
+        H64_INFO("[main] console off");
+        leave_tidy(dev);
+        HalReturnToFirmware(5);   // HalPowerDownRoutine
+        break;
+    case QUICK_DASH:
+        H64_INFO("[main] to the Xbox dashboard");
+        leave_tidy(dev);
+        XLaunchNewImage(XLAUNCH_KEYWORD_DASH, 0);
+        Toast("No se pudo abrir el dashboard");
+        SettingsApply(&g_settings);
+        break;
     }
-    return 0;
 }
 
-// A small card in the middle, the screen dimmed under it; it rises in.
+// ---- Drawing the quick settings: LAIKA 64's panel, its selection's look ----
+static float qk_pulse(void) { return 0.25f + 0.75f * (0.5f + 0.5f * sinf(UiTime() * 4.0f)); }
+static D3DCOLOR qk_hi(float a) { return (AccentColor(255) & 0x00FFFFFF) | ((D3DCOLOR)(int)(a < 0 ? 0 : a > 255 ? 255 : a) << 24); }
+static D3DCOLOR qk_lo(float a)
+{
+    const D3DCOLOR c = AccentColor(255);
+    return D3DCOLOR_ARGB((int)(a < 0 ? 0 : a > 255 ? 255 : a), ((c >> 16) & 255) * 3 / 4, ((c >> 8) & 255) * 5 / 6, (c & 255) * 15 / 16);
+}
+static void qk_glow(float x, float y, float w, float h, float r, float a)
+{
+    UiShadow(x - 2, y - 2, w + 4, h + 4, r + 2, 34, qk_lo(150 * a));
+    UiShadow(x, y, w, h, r, 14, qk_lo(150 * a));
+}
+// the chosen one: a lit ring round it (and its glow)
+static void qk_ring(float x, float y, float w, float h, float r)
+{
+    const float a = qk_pulse();
+    qk_glow(x - 3, y - 3, w + 6, h + 6, r + 2, a);
+    UiRoundRing(x - 3, y - 3, w + 6, h + 6, r + 2, 2.5f, D3DCOLOR_ARGB(255, 255, 255, 255));
+}
+static void qk_tri(float cx, float cy, float s, int right, D3DCOLOR c)
+{
+    if (right) UiStrip(cx - s * 0.4f, cy - s * 0.5f, cy + s * 0.5f, cx + s * 0.5f, cy, cy, c, c);
+    else UiStrip(cx - s * 0.5f, cy, cy, cx + s * 0.4f, cy - s * 0.5f, cy + s * 0.5f, c, c);
+}
+
+// The design M2: the time and the temperatures; the music in one card (the track, its order, on or off, the volume);
+// a short list under it, then Ajustes, Archivos and the power list.
+static void quick_switch(float right, float cy, int on, int sel)
+{
+    const float w = 46, h = 24, x = right - w, r = h * 0.5f;
+    if (on) UiRoundRect(x, cy - r, w, h, r, qk_hi(255), qk_lo(255));
+    else UiRoundRect(x, cy - r, w, h, r, D3DCOLOR_ARGB(40, 255, 255, 255), D3DCOLOR_ARGB(25, 255, 255, 255));
+    UiRoundRing(x, cy - r, w, h, r, 1.5f, on ? qk_hi(255) : D3DCOLOR_ARGB(sel ? 230 : 150, 255, 255, 255));
+    UiCircle(on ? x + w - r : x + r, cy, r - 4, D3DCOLOR_ARGB(255, 255, 255, 255));
+}
+
 static void quick_draw(void)
 {
-    const float in = (UiTime() - s_quickAt) / 0.15f > 1 ? 1.0f : (UiTime() - s_quickAt) / 0.15f;
-    const float w = 440, h = 72 + QUICK_COUNT * 64.0f, x = (UI_WIDTH - w) * 0.5f, y = (UI_HEIGHT - h) * 0.5f + (1 - in) * 20;
-    int i;
+    const float in = (UiTime() - s_quickAt) / 0.18f > 1 ? 1.0f : (UiTime() - s_quickAt) / 0.18f;
+    const float rowH = 46, cardH = 56, w = 380, x = UI_WIDTH - 30 - w + (1 - in) * 40, y = 60;
+    const float h = 64 + cardH + 8 + (QK_SETTINGS - 1) * rowH + 12 + (QK_COUNT - QK_SETTINGS) * rowH + 14, X = x + 10, Wd = w - 20;
+    const D3DCOLOR dim = D3DCOLOR_ARGB(255, 112, 116, 132);
+    char t[128], fit[128], v[128];
+    int i, sw;
+    float yy;
     if (!s_quickOpen) return;
     UiRect(0, 0, UI_WIDTH, UI_HEIGHT, D3DCOLOR_ARGB((int)(150 * in), 4, 5, 10));
     UiSetShift(0, 0, in);
-    UiShadow(x, y + 12, w, h, 18, 40, D3DCOLOR_ARGB(170, 0, 0, 0));
-    UiRoundRect(x, y, w, h, UiPanelRadius(18), D3DCOLOR_ARGB(250, 26, 30, 44), D3DCOLOR_ARGB(250, 20, 23, 34));
-    UiRoundRing(x, y, w, h, UiPanelRadius(18), 1.5f, AccentColor(140));
-    UiText(UI_BOLD, 13, x + 26, y + 30, COL_DIM, "LAIKA LAUNCH", UI_LEFT);
-    for (i = 0; i < QUICK_COUNT; i++)
+    UiPanel(x, y, w, h, 20);
     {
-        const float ry = y + 52 + i * 64.0f;
-        const int sel = i == s_quickSel;
-        if (sel) DrawSelectRow(x + 12, ry, w - 24, 56);
-        UiSetScale(x + 46, ry + 28, 1.3f);
-        LLIconCol(s_quickIcons[i], x + 46, ry + 28, sel);
-        UiSetScale(0, 0, 1);
-        UiText(sel ? UI_BOLD : UI_REGULAR, 17, x + 76, ry + 20, COL_TEXT, s_quickNames[i], UI_LEFT);
-        UiText(UI_REGULAR, 12, x + 76, ry + 40, COL_DIM, s_quickSubs[i], UI_LEFT);
+        SYSTEMTIME st;
+        float cpu = 0, gpu = 0, mem = 0;
+        GetLocalTime(&st);
+        _snprintf(t, sizeof(t) - 1, "%d:%02d", st.wHour, st.wMinute);
+        t[sizeof(t) - 1] = 0;
+        UiText(UI_BOLD, 26, x + 24, y + 32, COL_TEXT, t, UI_LEFT);
+        if (UiTemperatures(1, &cpu, &gpu, &mem) && cpu > 0)
+        {
+            _snprintf(t, sizeof(t) - 1, "CPU %d %s  " UI_CH_MIDDOT "  GPU %d %s", (int)((g_settings.tempUnit ? cpu * 9 / 5 + 32 : cpu) + 0.5f),
+                      g_settings.tempUnit ? "F" : "C", (int)((g_settings.tempUnit ? gpu * 9 / 5 + 32 : gpu) + 0.5f), g_settings.tempUnit ? "F" : "C");
+            t[sizeof(t) - 1] = 0;
+            UiText(UI_REGULAR, 13, x + w - 24, y + 32, COL_DIM, t, UI_RIGHT);
+        }
+        UiRect(x + 18, y + 58, w - 36, 1, D3DCOLOR_ARGB(26, 255, 255, 255));
+    }
+    // the music in one row (the design P1): the track and its order, the volume a thin line under them, the switch
+    {
+        const float cx = x + 10, cy0 = y + 64, cw = w - 20, bx = cx + 46, bw = cw - 46 - 110;
+        const int sel = s_quickSel == QK_MUSIC && !s_quickPower, on = g_settings.musicMode != XB_MUSIC_OFF;
+        float nw;
+        if (sel) { qk_glow(cx, cy0 + 2, cw, cardH - 4, 12, qk_pulse()); UiRoundRect(cx, cy0 + 2, cw, cardH - 4, 12, qk_lo(60), qk_lo(38)); UiRoundRing(cx, cy0 + 2, cw, cardH - 4, 12, 2.0f, qk_hi(255 * qk_pulse())); }
+        LLIcon(UI_ICON_MUSIC, cx + 22, cy0 + 22, LLIconColour(UI_ICON_MUSIC, sel ? COL_TEXT : COL_DIM));
+        UiTextFit(UI_BOLD, 16, 170, on && xb_audio_music_now()[0] ? xb_audio_music_now() : on ? L("M\xC3\xBAsica") : L("M\xC3\xBAsica apagada"), fit, sizeof(fit));
+        nw = UiText(UI_BOLD, 16, cx + 46, cy0 + 18, sel ? COL_TEXT : COL_DIM, fit, UI_LEFT);
+        if (on)
+        {
+            SettingsRowValue(ROW_MUSICORDER, v, sizeof(v), &sw);
+            UiText(UI_REGULAR, 12, cx + 56 + nw, cy0 + 19, sel ? D3DCOLOR_ARGB(220, 255, 255, 255) : dim, v, UI_LEFT);
+        }
+        UiRect(bx, cy0 + 37, bw, 3, D3DCOLOR_ARGB(50, 255, 255, 255));
+        UiRect(bx, cy0 + 37, bw * g_settings.musicVolume / 100.0f, 3, sel ? D3DCOLOR_ARGB(230, 255, 255, 255) : qk_hi(255));
+        _snprintf(t, sizeof(t) - 1, "%d", g_settings.musicVolume);
+        t[sizeof(t) - 1] = 0;
+        UiText(UI_REGULAR, 12, bx + bw + 10, cy0 + 38, sel ? D3DCOLOR_ARGB(230, 255, 255, 255) : dim, t, UI_LEFT);
+        quick_switch(cx + cw - 14, cy0 + 28, on, sel);
+    }
+    // the short list, then the actions after a line
+    yy = y + 64 + cardH + 8;
+    for (i = QK_FTP; i < QK_COUNT; i++)
+    {
+        const int sel = i == s_quickSel && !s_quickPower;
+        const float cy = (i == QK_SETTINGS ? yy + 12 : yy) + rowH * 0.5f, r = X + Wd - 14;
+        const char *sub = NULL;
+        if (i == QK_SETTINGS) { UiRect(X + 10, yy + 5, Wd - 20, 1, D3DCOLOR_ARGB(26, 255, 255, 255)); yy += 12; }
+        if (sel) { qk_glow(X, yy + 3, Wd, rowH - 6, 12, qk_pulse()); UiRoundRect(X, yy + 3, Wd, rowH - 6, 12, qk_lo(60), qk_lo(38)); UiRoundRing(X, yy + 3, Wd, rowH - 6, 12, 2.0f, qk_hi(255 * qk_pulse())); }
+        LLIcon(s_quickIcons[i], X + 22, cy, i == QK_POWERMENU ? D3DCOLOR_ARGB(255, 240, 110, 110) : LLIconColour(s_quickIcons[i], sel ? COL_TEXT : COL_DIM));
+        if (i == QK_FTP && g_settings.ftpOn && FtpAddress()[0]) sub = FtpAddress();
+        if (sub)
+        {
+            UiText(sel ? UI_BOLD : UI_REGULAR, 17, X + 46, cy - 8, sel ? COL_TEXT : COL_DIM, s_quickNames[i], UI_LEFT);
+            UiText(UI_REGULAR, 12, X + 46, cy + 11, dim, sub, UI_LEFT);
+        }
+        else UiText(sel ? UI_BOLD : UI_REGULAR, 17, X + 46, cy, sel ? COL_TEXT : COL_DIM, s_quickNames[i], UI_LEFT);
+        if (i == QK_FTP) quick_switch(r, cy, g_settings.ftpOn, sel);
+        else if (i == QK_DND) quick_switch(r, cy, quick_dnd(), sel);
+        else if (i == QK_BG || i == QK_FANS)
+        {
+            // the value, small, between its arrows
+            float vw;
+            if (i == QK_BG)
+            {
+                if (g_settings.wallOn && UiWallpaperCount()) _snprintf(v, sizeof(v) - 1, "%s", g_settings.wallFile);
+                else SettingsRowValue(ROW_FX, v, sizeof(v), &sw);
+            }
+            else
+            {
+                static const char *const profiles[4] = { "Silencioso", "Normal", "Juego", "M\xC3\xA1ximo" };
+                const int f = quick_fans();
+                _snprintf(v, sizeof(v) - 1, "%s", f ? L(profiles[f - 1]) : L("Autom\xC3\xA1tico"));
+            }
+            v[sizeof(v) - 1] = 0;
+            UiTextFit(UI_REGULAR, 14, 150, v, fit, sizeof(fit));
+            qk_tri(r - 4, cy, 8, 1, sel ? COL_TEXT : dim);
+            vw = UiText(UI_REGULAR, 14, r - 18, cy, sel ? COL_TEXT : COL_DIM, fit, UI_RIGHT);
+            qk_tri(r - 30 - vw, cy, 8, 0, sel ? COL_TEXT : dim);
+        }
+        else qk_tri(r - 4, cy, 9, 1, sel ? COL_TEXT : dim);
+        yy += rowH;
+    }
+    if (s_quickPower)
+    {
+        // the power list over the panel
+        const float pw = 360, ph = 70 + QP_COUNT * 44.0f, px = x + (w - pw) * 0.5f, py = y + 120;
+        UiRect(x, y, w, h, D3DCOLOR_ARGB(120, 0, 0, 0));
+        UiPanel(px, py, pw, ph, 20);
+        UiText(UI_BOLD, 20, px + 26, py + 34, COL_TEXT, "Energ\xC3\xAD" "a", UI_LEFT);
+        for (i = 0; i < QP_COUNT; i++)
+        {
+            const float ry = py + 58 + i * 44.0f;
+            const int sel = i == s_quickPowerSel;
+            if (sel) { qk_glow(px + 12, ry, pw - 24, 38, 12, qk_pulse()); UiRoundRect(px + 12, ry, pw - 24, 38, 12, qk_lo(60), qk_lo(38)); UiRoundRing(px + 12, ry, pw - 24, 38, 12, 2.0f, qk_hi(255 * qk_pulse())); }
+            LLIcon(s_quickPowerIcons[i], px + 38, ry + 19, i == QP_OFF ? D3DCOLOR_ARGB(255, 240, 110, 110) : LLIconColour(s_quickPowerIcons[i], sel ? COL_TEXT : COL_DIM));
+            UiText(sel ? UI_BOLD : UI_REGULAR, 17, px + 62, ry + 19, sel ? COL_TEXT : COL_DIM, s_quickPowerNames[i], UI_LEFT);
+        }
     }
     UiSetShift(0, 0, 1);
+    if (s_quickPower) DrawFooter("A:Elegir|B:Volver", NULL);
+    else if (s_quickSel == QK_MUSIC) DrawFooter("A:Encender o apagar|DPAD:Otra pista|LB/RB:Volumen|X:Orden|B:Cerrar", NULL);   // (the row has no hints of its own)
+    else DrawFooter(s_quickSel < QK_SETTINGS ? "DPAD:Cambiar|A:Elegir|B:Cerrar" : "A:Abrir|B:Cerrar", NULL);
 }
 
 // ---- The home (approved design D): the last game's art behind, a greeting, the weather, "Seguir jugando", a dock ----
-enum { DOCK_360 = 0, DOCK_ARCADE, DOCK_XBOX, DOCK_APPS, DOCK_EMU, DOCK_SETTINGS, DOCK_COUNT };
-static const char *const s_dockNames[DOCK_COUNT] = { "Xbox 360", "Arcade", "Xbox Cl\xC3\xA1sico", "V\xC3\xAD" "deo y apps", "Emuladores", "Ajustes" };
-static const unsigned char s_dockIcons[DOCK_COUNT] = { 0, UI_ICON_CONTROLS, UI_ICON_PLAY, UI_ICON_SCREEN, UI_ICON_SYSTEM, UI_ICON_GEAR };
+enum { DOCK_360 = 0, DOCK_ARCADE, DOCK_XBOX, DOCK_APPS, DOCK_EMU, DOCK_WEATHER, DOCK_COUNT };
+static const char *const s_dockNames[DOCK_COUNT] = { "Xbox 360", "Arcade", "Xbox Cl\xC3\xA1sico", "V\xC3\xAD" "deo y apps", "Emuladores", "Clima" };
+static const unsigned char s_dockIcons[DOCK_COUNT] = { 0, UI_ICON_CONTROLS, UI_ICON_PLAY, UI_ICON_SCREEN, UI_ICON_SYSTEM, 0 };
 static const int s_dockTabs[DOCK_COUNT] = { TAB_360, TAB_ARCADE, TAB_XBOX, TAB_HOMEBREW, TAB_EMU, -1 };
 static int s_homeSel;
-static int s_settingsBack = SCR_HOME, s_toolBack = SCR_HOME;   // where Ajustes, and the tools opened from it, go back to
+static int s_settingsBack = SCR_HOME, s_toolBack = SCR_HOME, s_detBack = SCR_LIBRARY;   // where Ajustes, and the tools opened from it, go back to
 
 // The game played last (the home's picture and "Seguir jugando"); NULL when none was played from LAUNCH.
 static Game *home_game(void)
@@ -3083,16 +4077,48 @@ static void home_open_tab(int tab)
     s_tab = tab;
     build_view();
     s_pos = (float)s_sel;
+    view_enter();
 }
 
-static const char *const s_homeStyleNames[HOME_COUNT] = { "Saludo", "Reloj", "Lista", "Canales" };
+// A game's details from the home (B back to it).
+static int home_details(Game *g)
+{
+    remember_selection();
+    strncpy(s_selPath, g->path, sizeof(s_selPath) - 1);
+    s_selPath[sizeof(s_selPath) - 1] = 0;
+    s_tab = TAB_ALL;
+    build_view();
+    s_pos = (float)s_sel;
+    details_open();
+    s_detBack = SCR_HOME;
+    return SCR_DETAILS;
+}
+
+// A section chosen: its tab of the library, or Clima (its screen, B back to the home).
+static int home_open_dock(int i)
+{
+    if (s_dockTabs[i] >= 0) { home_open_tab(s_dockTabs[i]); return SCR_LIBRARY; }
+    WeatherScreenOpen();
+    s_toolBack = SCR_HOME;
+    return SCR_WEATHER;
+}
+
+static const char *const s_homeStyleNames[HOME_COUNT] = { "Saludo", "Reloj", "Lista", "Canales", "Mosaico" };
 static const D3DCOLOR s_dockCols[DOCK_COUNT] = {
     D3DCOLOR_ARGB(255, 34, 152, 72), D3DCOLOR_ARGB(255, 212, 52, 52), D3DCOLOR_ARGB(255, 72, 78, 98), D3DCOLOR_ARGB(255, 58, 104, 214),
-    D3DCOLOR_ARGB(255, 124, 74, 196), D3DCOLOR_ARGB(255, 52, 120, 210) };
+    D3DCOLOR_ARGB(255, 124, 74, 196), D3DCOLOR_ARGB(255, 18, 140, 170) };
 
 // A dock section's symbol, `k` times its size, white when chosen (or `white`).
 static void dock_icon(int i, float cx, float cy, float k, int sel, int white)
 {
+    if (i == DOCK_WEATHER)
+    {
+        // the weather now (a sun when it is not known yet)
+        static WeatherCity wc[WEATHER_MAX_CITIES];
+        const int ok = WeatherGet(wc) && wc[0].ok;
+        WeatherIcon(ok ? wc[0].code : 0, ok ? wc[0].isDay : 1, cx, cy, 10 * k, 1.0f);
+        return;
+    }
     if (i == DOCK_360)
     {
         const D3DCOLOR c = sel || white ? COL_TEXT : D3DCOLOR_ARGB(255, 150, 210, 120);
@@ -3113,8 +4139,13 @@ static void dock_sub(int i, char *out, int size)
     if (s_dockTabs[i] >= 0)
     {
         const int n = tab_count(s_dockTabs[i]);
-        _snprintf(out, size - 1, n == 1 ? "1 juego" : "%d juegos", n);
-        if (i == DOCK_APPS) _snprintf(out, size - 1, n == 1 ? "1 app" : "%d apps", n);
+        _snprintf(out, size - 1, n == 1 ? "1 juego" : L("%d juegos"), n);
+        if (i == DOCK_APPS) _snprintf(out, size - 1, n == 1 ? "1 app" : L("%d apps"), n);
+    }
+    else if (i == DOCK_WEATHER)
+    {
+        static WeatherCity wc[WEATHER_MAX_CITIES];
+        if (WeatherGet(wc) && wc[0].ok) _snprintf(out, size - 1, "%s", wc[0].name);
     }
     out[size - 1] = 0;
 }
@@ -3127,8 +4158,10 @@ static int dock_recent(int i, int *idx, int max)
     for (k = 0; k < (int)s_games.size(); k++)
     {
         if (!in_tab(s_games[k], s_dockTabs[i])) continue;
+        if (n == max && s_games[idx[max - 1]].lastPlayed >= s_games[k].lastPlayed) continue;   // full: only a newer one comes in
         for (j = n < max ? n : max - 1; j > 0 && s_games[idx[j - 1]].lastPlayed < s_games[k].lastPlayed; j--) idx[j] = idx[j - 1];
-        if (j < max) { idx[j] = k; if (n < max) n++; }
+        idx[j] = k;
+        if (n < max) n++;
     }
     return n;
 }
@@ -3157,6 +4190,94 @@ static void home_corner(float x, float cy)
 }
 
 // Style "Reloj": the time big in the middle, the date and the weather under it, the sections in a row, the last game.
+// ---- The home's pieces ----
+// A dark veil from the left (a few strips: the vertical gradients are the only kind): its alpha a0 at x0, 0 at x0 + w.
+static void home_veil(float x0, float w, float y, float h, int a0)
+{
+    int k;
+    for (k = 0; k < 24; k++)
+    {
+        const float t = k / 24.0f;
+        UiRect(x0 + w * t, y, w / 24.0f + 1, h, D3DCOLOR_ARGB((int)(a0 * (1.0f - t) * (1.0f - t)), 4, 6, 12));
+    }
+}
+
+// A button with its pad button's disc ("A Jugar"); its right end back.
+static float home_button(float x, float y, const char *key, D3DCOLOR keyCol, const char *label, int primary)
+{
+    const float w = 56 + UiTextWidth(UI_BOLD, 15, label);
+    if (primary) UiRoundRect(x, y, w, 40, 6, COL_TEXT, COL_TEXT);
+    else { UiRoundRect(x, y, w, 40, 6, D3DCOLOR_ARGB(40, 255, 255, 255), D3DCOLOR_ARGB(30, 255, 255, 255)); UiRoundRing(x, y, w, 40, 6, 2, D3DCOLOR_ARGB(150, 255, 255, 255)); }
+    UiCircle(x + 21, y + 20, 11, keyCol);
+    UiText(UI_BOLD, 12, x + 21, y + 20, COL_TEXT, key, UI_CENTER);
+    UiText(UI_BOLD, 15, x + 40, y + 20, primary ? D3DCOLOR_ARGB(255, 16, 18, 24) : COL_TEXT, label, UI_LEFT);
+    return x + w + 12;
+}
+
+// ---- The weather previewed on the homes while Clima is the section chosen (before A): the main city's, as the
+// header's chip has it (no requests of its own) ----
+static int home_wx(WeatherCity *c)
+{
+    static WeatherCity wc[WEATHER_MAX_CITIES];
+    if (!WeatherGet(wc) || !wc[0].ok) return 0;
+    *c = wc[0];
+    return 1;
+}
+
+// "Hoy", then the days of the week
+static const char *wx_day(int k)
+{
+    static const char *const days[] = { "dom", "lun", "mar", "mi\xC3\xA9", "jue", "vie", "s\xC3\xA1" "b" };
+    SYSTEMTIME st;
+    if (!k) return L("Hoy");
+    GetLocalTime(&st);
+    return L(days[(st.wDayOfWeek + k) % 7]);
+}
+
+static int wx_shown(float c) { return (int)((g_settings.tempUnit ? c * 9 / 5 + 32 : c) + (c < 0 ? -0.5f : 0.5f)); }
+
+// The weather now: its picture, the temperature big, then the city, what it is like and the day's figures; from x (or
+// centred on x), cy its middle, `size` the temperature's height.
+static void wx_now(const WeatherCity *c, float x, float cy, float size, int centred)
+{
+    char num[16], cond[96], facts[160];
+    const float ir = size * 0.42f;
+    float numW, textW, x0, tx;
+    _snprintf(num, sizeof(num) - 1, "%d", wx_shown(c->temp));
+    num[sizeof(num) - 1] = 0;
+    _snprintf(cond, sizeof(cond) - 1, "%s", WeatherText(c->code));
+    cond[sizeof(cond) - 1] = 0;
+    _snprintf(facts, sizeof(facts) - 1, L("M\xC3\xA1x %d  " UI_CH_MIDDOT "  M\xC3\xADn %d  " UI_CH_MIDDOT "  Humedad %d %%  " UI_CH_MIDDOT "  Viento %d km/h"),
+              wx_shown(c->dayMax[0]), wx_shown(c->dayMin[0]), c->humidity, (int)(c->wind + 0.5f));
+    facts[sizeof(facts) - 1] = 0;
+    numW = UiTextWidth(UI_REGULAR, size, num) + size * 0.3f;
+    textW = UiTextWidth(UI_BOLD, size * 0.3f, c->name);
+    if (UiTextWidth(UI_REGULAR, size * 0.22f, cond) > textW) textW = UiTextWidth(UI_REGULAR, size * 0.22f, cond);
+    if (UiTextWidth(UI_REGULAR, size * 0.18f, facts) > textW) textW = UiTextWidth(UI_REGULAR, size * 0.18f, facts);
+    x0 = centred ? x - (ir * 2 + 14 + numW + 18 + textW) * 0.5f : x;
+    WeatherIcon(c->code, c->isDay, x0 + ir, cy, ir, 1.0f);
+    WeatherTempDraw(UI_REGULAR, size, x0 + ir * 2 + 14, cy, COL_TEXT, c->temp, UI_LEFT);
+    tx = x0 + ir * 2 + 14 + numW + 18;
+    UiTextShadowed(UI_BOLD, size * 0.3f, tx, cy - size * 0.24f, COL_TEXT, c->name, UI_LEFT);
+    UiTextShadowed(UI_REGULAR, size * 0.22f, tx, cy + size * 0.04f, D3DCOLOR_ARGB(255, 215, 220, 232), cond, UI_LEFT);
+    UiText(UI_REGULAR, size * 0.18f, tx, cy + size * 0.3f, COL_DIM, facts, UI_LEFT);
+}
+
+// The next `n` days from x, y: the day, its picture, its highest and lowest (on cards when `cards`).
+static void wx_days(const WeatherCity *c, float x, float y, int n, float cw, float ch, int cards)
+{
+    int k;
+    for (k = 0; k < n && k < WEATHER_DAYS; k++)
+    {
+        const float cx = x + k * (cw + 10);
+        if (cards) UiRoundRect(cx, y, cw, ch, UiPanelRadius(12), D3DCOLOR_ARGB(k ? 26 : 40, 255, 255, 255), D3DCOLOR_ARGB(k ? 18 : 30, 255, 255, 255));
+        UiText(k ? UI_REGULAR : UI_BOLD, 13, cx + cw * 0.5f, y + 18, k ? COL_DIM : COL_TEXT, wx_day(k), UI_CENTER);
+        WeatherIcon(c->dayCode[k], 1, cx + cw * 0.5f, y + ch * 0.5f, 13, 1.0f);
+        WeatherTempDraw(UI_BOLD, 15, cx + cw * 0.5f - 3, y + ch - 17, COL_TEXT, c->dayMax[k], UI_RIGHT);
+        WeatherTempDraw(UI_REGULAR, 14, cx + cw * 0.5f + 5, y + ch - 17, COL_DIM, c->dayMin[k], UI_LEFT);
+    }
+}
+
 static void home_draw_clock(void)
 {
     static const char *const days[] = { "domingo", "lunes", "martes", "mi\xC3\xA9rcoles", "jueves", "viernes", "s\xC3\xA1" "bado" };
@@ -3164,216 +4285,666 @@ static void home_draw_clock(void)
                                           "noviembre", "diciembre" };
     static WeatherCity wc[WEATHER_MAX_CITIES];
     SYSTEMTIME st;
-    char text[160], sub[48];
+    char text[160];
     int i;
     Game *last = home_game();
     GetLocalTime(&st);
-    UiRect(0, 0, UI_WIDTH, UI_HEIGHT, D3DCOLOR_ARGB(110, 4, 6, 12));
+    UiRect(0, 0, UI_WIDTH, UI_HEIGHT, D3DCOLOR_ARGB(50, 4, 6, 12));
+    s_headerMinimal = 1;
+    draw_header("Inicio", 0, 1);
+    s_headerMinimal = 0;
+    // the time huge, the date and the weather under it
     _snprintf(text, sizeof(text) - 1, "%d:%02d", st.wHour, st.wMinute);
     text[sizeof(text) - 1] = 0;
-    UiTextShadowed(UI_REGULAR, 104, UI_WIDTH * 0.5f, 170, COL_TEXT, text, UI_CENTER);
-    _snprintf(text, sizeof(text) - 1, "%s %d de %s", days[st.wDayOfWeek % 7], st.wDay, months[(st.wMonth + 11) % 12]);
+    UiTextShadowed(UI_REGULAR, 100, UI_WIDTH * 0.5f, 196, COL_TEXT, text, UI_CENTER);
+    _snprintf(text, sizeof(text) - 1, L("%s %d de %s"), L(days[st.wDayOfWeek % 7]), st.wDay, L(months[(st.wMonth + 11) % 12]));
     text[sizeof(text) - 1] = 0;
-    UiTextShadowed(UI_REGULAR, 20, UI_WIDTH * 0.5f, 250, D3DCOLOR_ARGB(255, 205, 210, 222), text, UI_CENTER);
+    UiTextShadowed(UI_REGULAR, 20, UI_WIDTH * 0.5f, 262, D3DCOLOR_ARGB(255, 215, 220, 232), text, UI_CENTER);
     if (WeatherGet(wc) && wc[0].ok)
     {
         float w;
         _snprintf(text, sizeof(text) - 1, "  %s  " UI_CH_MIDDOT "  %s", wc[0].name, WeatherText(wc[0].code));
         text[sizeof(text) - 1] = 0;
-        w = 40 + UiTextWidth(UI_REGULAR, 17, "00") + 10 + UiTextWidth(UI_REGULAR, 17, text);
-        WeatherIcon(wc[0].code, wc[0].isDay, UI_WIDTH * 0.5f - w * 0.5f + 16, 292, 15, 1.0f);
-        w = UI_WIDTH * 0.5f - w * 0.5f + 40 + WeatherTempDraw(UI_REGULAR, 17, UI_WIDTH * 0.5f - w * 0.5f + 40, 292, D3DCOLOR_ARGB(255, 210, 214, 225), wc[0].temp, UI_LEFT);
-        UiTextShadowed(UI_REGULAR, 17, w, 292, D3DCOLOR_ARGB(255, 210, 214, 225), text, UI_LEFT);
+        w = 40 + UiTextWidth(UI_REGULAR, 16, "00") + 10 + UiTextWidth(UI_REGULAR, 16, text);
+        WeatherIcon(wc[0].code, wc[0].isDay, UI_WIDTH * 0.5f - w * 0.5f + 14, 298, 12, 1.0f);
+        w = UI_WIDTH * 0.5f - w * 0.5f + 36 + WeatherTempDraw(UI_REGULAR, 16, UI_WIDTH * 0.5f - w * 0.5f + 36, 298, D3DCOLOR_ARGB(255, 210, 214, 225), wc[0].temp, UI_LEFT);
+        UiTextShadowed(UI_REGULAR, 16, w, 298, D3DCOLOR_ARGB(255, 210, 214, 225), text, UI_LEFT);
     }
+    if (s_homeSel == DOCK_WEATHER)
+    {
+        WeatherCity c;
+        if (home_wx(&c)) wx_days(&c, (UI_WIDTH - (5 * 96 + 40)) * 0.5f, 312, 5, 96, 80, 0);
+    }
+    // the sections: glass circles in a gentle arc, the chosen one lit in its colour
     for (i = 0; i < DOCK_COUNT; i++)
     {
-        const float cx = UI_WIDTH * 0.5f + (i - (DOCK_COUNT - 1) * 0.5f) * 142, cy = 430;
+        const float off = i - (DOCK_COUNT - 1) * 0.5f, cx = UI_WIDTH * 0.5f + off * 150, cy = 440 + off * off * 6;
         const int sel = i == s_homeSel;
-        if (sel)
+        UiRoundRect(cx - 46, cy - 46, 92, 92, 46, UiAlpha(s_dockCols[i], sel ? 1.0f : 0.45f), UiAlpha(s_dockCols[i], sel ? 0.85f : 0.35f));
+        if (!sel) UiRoundRing(cx - 46, cy - 46, 92, 92, 46, 1, D3DCOLOR_ARGB(60, 255, 255, 255));
+        else
         {
-            UiRoundRect(cx - 64, cy - 70, 128, 150, UiPanelRadius(24), D3DCOLOR_ARGB(40, 255, 255, 255), D3DCOLOR_ARGB(30, 255, 255, 255));
-            UiRoundRing(cx - 64, cy - 70, 128, 150, UiPanelRadius(24), 2, D3DCOLOR_ARGB(210, 255, 255, 255));
+            float gx = cx - 52, gy = cy - 52, gw = 104, gh = 104;
+            GlideRect(0x80, &gx, &gy, &gw, &gh);
+            UiRoundRing(gx, gy, gw, gh, 52, 3, COL_TEXT);
         }
-        dock_icon(i, cx, cy - 18, 2.0f, sel, 0);
-        UiText(sel ? UI_BOLD : UI_REGULAR, 15, cx, cy + 30, COL_TEXT, s_dockNames[i], UI_CENTER);
-        dock_sub(i, sub, sizeof(sub));
-        if (sub[0]) UiText(UI_REGULAR, 12, cx, cy + 52, COL_DIM, sub, UI_CENTER);
+        dock_icon(i, cx, cy, 1.7f, 0, 1);
+        UiTextShadowed(sel ? UI_BOLD : UI_REGULAR, 14, cx, cy + 66, sel ? COL_TEXT : COL_DIM, s_dockNames[i], UI_CENTER);
     }
+    // "Seguir jugando": a slim capsule at the foot, X plays it
     if (last)
     {
-        char fit[96];
-        DrawGameCover(last, UI_WIDTH * 0.5f - 160, 560, 34, 48);
-        UiText(UI_REGULAR, 12, UI_WIDTH * 0.5f - 114, 574, COL_DIM, "Seguir jugando  (RB)", UI_LEFT);
-        UiTextFit(UI_BOLD, 15, 280, last->name, fit, sizeof(fit));
-        UiText(UI_BOLD, 15, UI_WIDTH * 0.5f - 114, 594, COL_TEXT, fit, UI_LEFT);
+        char fit[96], ago[32];
+        const float cx = UI_WIDTH * 0.5f;
+        UiRoundRect(cx - 240, 574, 480, 58, 29, D3DCOLOR_ARGB(205, 20, 24, 36), D3DCOLOR_ARGB(205, 16, 19, 28));
+        UiRoundRing(cx - 240, 574, 480, 58, 29, 1, D3DCOLOR_ARGB(40, 255, 255, 255));
+        DrawGameCover(last, cx - 222, 580, 32, 46);
+        UiText(UI_REGULAR, 11, cx - 178, 592, COL_DIM, "Seguir jugando", UI_LEFT);
+        format_ago(last->lastPlayed, ago, sizeof(ago));
+        _snprintf(text, sizeof(text) - 1, "%s  " UI_CH_MIDDOT "  %s", last->name, ago);
+        text[sizeof(text) - 1] = 0;
+        UiTextFit(UI_BOLD, 15, 250, text, fit, sizeof(fit));
+        UiText(UI_BOLD, 15, cx - 178, 614, COL_TEXT, fit, UI_LEFT);
+        home_button(cx + 114, 583, "X", D3DCOLOR_ARGB(255, 70, 120, 230), "Jugar", 1);
     }
 }
 
-// Style "Lista": the sections as big words on the left, the chosen one's look on the right (its games, the players).
+// Style "Lista": the sections big down the left (their symbol, a bar of their colour, how many games); on the right
+// the chosen section's last games as a fan of covers, the newest in front.
 static void home_draw_list(void)
 {
     int i;
-    char text[160], fit[96];
-    UiRoundRect(0, 0, 640, UI_HEIGHT, 0, D3DCOLOR_ARGB(170, 4, 6, 12), D3DCOLOR_ARGB(170, 4, 6, 12));
-    home_corner(UI_WIDTH - 48, 44);
+    char text[160], sub[48];
+    draw_header("Inicio", 0, 1);
+    home_veil(0, 700, 0, UI_HEIGHT, 110);
     for (i = 0; i < DOCK_COUNT; i++)
     {
         const int sel = i == s_homeSel;
-        const float y = 140 + i * 60;
-        if (sel) UiRect(56, y - 22, 6, 44, AccentColor(255));
-        UiTextShadowed(sel ? UI_BOLD : UI_REGULAR, sel ? 40 : 30, 84, y, sel ? COL_TEXT : D3DCOLOR_ARGB(255, 150, 158, 178), s_dockNames[i], UI_LEFT);
+        const float y = 150 + i * 76.0f;
+        if (sel)
+        {
+            float gx = 40, gy = y - 32, gw = 520, gh = 66;
+            GlideRect(0x82, &gx, &gy, &gw, &gh);
+            UiRoundRect(gx, gy, gw, gh, 12, D3DCOLOR_ARGB(28, 255, 255, 255), D3DCOLOR_ARGB(22, 255, 255, 255));
+            UiRect(gx, gy + 10, 6, gh - 20, s_dockCols[i]);
+        }
+        dock_icon(i, 90, y, sel ? 1.5f : 1.3f, sel, 0);
+        dock_sub(i, sub, sizeof(sub));
+        UiTextShadowed(sel ? UI_BOLD : UI_REGULAR, sel ? 30.0f : 24.0f, 128, sub[0] ? y - 8 : y, sel ? COL_TEXT : D3DCOLOR_ARGB(255, 175, 182, 198), s_dockNames[i], UI_LEFT);
+        if (sub[0]) UiText(UI_REGULAR, 12, 128, y + 20, COL_DIM, sub, UI_LEFT);
     }
-    UiPanel(660, 110, 572, 500, 20);
     if (s_dockTabs[s_homeSel] >= 0)
     {
-        int idx[4], n = dock_recent(s_homeSel, idx, 4), k;
-        dock_sub(s_homeSel, text, sizeof(text));
-        UiText(UI_BOLD, 22, 690, 148, COL_TEXT, text, UI_LEFT);
-        if (n && s_games[idx[0]].lastPlayed)
+        // the fan: up to five covers turned round their foot, the newest in front
+        static const float fan[5][3] = { { -170, -12, 0.78f }, { 170, 12, 0.78f }, { -90, -6, 0.88f }, { 90, 6, 0.88f }, { 0, 0, 1.0f } };
+        static const int pick[5] = { 3, 4, 1, 2, 0 };
+        int idx[5], n = dock_recent(s_homeSel, idx, 5), k;
+        static int fanSel = -1;
+        static float fanAt;
+        float q;
+        if (fanSel != s_homeSel) { fanSel = s_homeSel; fanAt = UiTime(); }   // (another section: the fan opens again)
+        q = ease01((UiTime() - fanAt) / 0.3f);
+        for (k = 0; k < 5; k++)
+        {
+            CoverTex *c;
+            float cx, cy, w, h, t, co, si, hw, hh, qv[8];
+            if (pick[k] >= n) continue;
+            {
+                const Game &g = s_games[idx[pick[k]]];
+                c = cover_find(g.titleId);
+                w = 230 * fan[k][2]; h = 322 * fan[k][2];
+                cx = 930 + fan[k][0] * q; cy = 360 + (1 - fan[k][2]) * 60;
+                t = fan[k][1] * q * 3.14159265f / 180.0f; co = cosf(t); si = sinf(t); hw = w * 0.5f; hh = h * 0.5f;
+                if (!(c && c->tex)) { draw_cover(g, cx - hw, cy - hh, w, h, 0, 0); continue; }
+                qv[0] = cx + (-hw * co - -hh * si); qv[1] = cy + (-hw * si + -hh * co);
+                qv[2] = cx + (hw * co - -hh * si);  qv[3] = cy + (hw * si + -hh * co);
+                qv[4] = cx + (-hw * co - hh * si);  qv[5] = cy + (-hw * si + hh * co);
+                qv[6] = cx + (hw * co - hh * si);   qv[7] = cy + (hw * si + hh * co);
+                UiShadow(cx - hw + 6, cy - hh + 14, w, h, 8, 26, D3DCOLOR_ARGB(150, 0, 0, 0));
+                UiImageQuad(c->tex, qv, 0, 0, 1, 1, D3DCOLOR_ARGB(255, k == 4 ? 255 : 200, k == 4 ? 255 : 200, k == 4 ? 255 : 200));
+            }
+        }
+        if (n)
         {
             char ago[32];
-            format_ago(s_games[idx[0]].lastPlayed, ago, sizeof(ago));
-            _snprintf(text, sizeof(text) - 1, "\xC3\x9Altimo: %s  " UI_CH_MIDDOT "  %s", s_games[idx[0]].name, ago);
+            const Game &g = s_games[idx[0]];
+            UiTextFit(UI_BOLD, 22, 560, g.name, text, sizeof(text));
+            UiTextShadowed(UI_BOLD, 22, 930, 560, COL_TEXT, text, UI_CENTER);
+            format_ago(g.lastPlayed, ago, sizeof(ago));
+            if (g.lastPlayed) _snprintf(text, sizeof(text) - 1, L("Lo \xC3\xBAltimo de %s  " UI_CH_MIDDOT "  Jugado: %s"), L(s_dockNames[s_homeSel]), ago);
+            else _snprintf(text, sizeof(text) - 1, "%s", L(s_dockNames[s_homeSel]));
             text[sizeof(text) - 1] = 0;
-            UiTextFit(UI_REGULAR, 14, 510, text, fit, sizeof(fit));
-            UiText(UI_REGULAR, 14, 690, 176, COL_DIM, fit, UI_LEFT);
+            UiText(UI_REGULAR, 13, 930, 588, COL_DIM, text, UI_CENTER);
         }
-        for (k = 0; k < n; k++) DrawGameCover(&s_games[idx[k]], 690 + k * 130.0f, 210, 116, 164);
-        if (!n) UiText(UI_REGULAR, 16, 690, 260, COL_DIM, "Todav\xC3\xAD" "a no hay nada aqu\xC3\xAD", UI_LEFT);
+        else UiText(UI_REGULAR, 16, 930, 360, COL_DIM, "Todav\xC3\xAD" "a no hay nada aqu\xC3\xAD", UI_CENTER);
     }
     else
     {
-        dock_icon(s_homeSel, 730, 170, 2.4f, 0, 0);
-        UiText(UI_BOLD, 26, 780, 170, COL_TEXT, s_dockNames[s_homeSel], UI_LEFT);
-        UiText(UI_REGULAR, 15, 690, 230, D3DCOLOR_ARGB(255, 205, 210, 222), 0 ? "" : "Biblioteca, interfaz, m\xC3\xBAsica, clima, ventiladores y m\xC3\xA1s.", UI_LEFT);
+        // Clima: the weather now big, the city and what it is like, the facts; the week under it
+        WeatherCity c;
+        if (home_wx(&c))
+        {
+            char facts[160];
+            WeatherIcon(c.code, c.isDay, 930, 240, 44, 1.0f);
+            WeatherTempDraw(UI_REGULAR, 84, 930, 352, COL_TEXT, c.temp, UI_CENTER);
+            _snprintf(text, sizeof(text) - 1, "%s  " UI_CH_MIDDOT "  %s", c.name, WeatherText(c.code));
+            text[sizeof(text) - 1] = 0;
+            UiTextShadowed(UI_BOLD, 18, 930, 414, COL_TEXT, text, UI_CENTER);
+            _snprintf(facts, sizeof(facts) - 1, L("M\xC3\xA1x %d  " UI_CH_MIDDOT "  M\xC3\xADn %d  " UI_CH_MIDDOT "  Humedad %d %%  " UI_CH_MIDDOT "  Viento %d km/h"),
+                      wx_shown(c.dayMax[0]), wx_shown(c.dayMin[0]), c.humidity, (int)(c.wind + 0.5f));
+            facts[sizeof(facts) - 1] = 0;
+            UiText(UI_REGULAR, 13, 930, 440, COL_DIM, facts, UI_CENTER);
+            wx_days(&c, 930 - (7 * 74 + 60) * 0.5f, 470, 7, 74, 92, 1);
+        }
+        else
+        {
+            dock_icon(s_homeSel, 930, 330, 5.0f, 0, 1);
+            UiText(UI_REGULAR, 16, 930, 450, COL_DIM, "El tiempo de tus ciudades", UI_CENTER);
+        }
     }
-    // who is in LAIKA Online now
-    UiText(UI_BOLD, 13, 690, 420, COL_DIM, "AHORA EN LAIKA ONLINE", UI_LEFT);
-    for (i = 0; i < 3 && s_band.ok && i < s_band.users; i++)
-    {
-        const OnlineUser &u = s_band.user[i];
-        LLAvatar(704, 458 + i * 42.0f, 14, u.avatar, u.name);
-        _snprintf(text, sizeof(text) - 1, "%s  " UI_CH_MIDDOT "  %s", u.name, u.status[0] ? u.status : u.inRoom ? "En una sala" : "En el lobby");
-        text[sizeof(text) - 1] = 0;
-        UiTextFit(UI_REGULAR, 14, 480, text, fit, sizeof(fit));
-        UiText(UI_REGULAR, 14, 728, 458 + i * 42.0f, COL_TEXT, fit, UI_LEFT);
-    }
-    if (!s_band.ok || !s_band.users) UiText(UI_REGULAR, 14, 690, 458, COL_DIM, s_band.ok ? "Nadie conectado ahora" : "Conectando" UI_CH_ELLIPSIS, UI_LEFT);
 }
 
-// Style "Canales": the chosen section a big card (its colour, its games played last), its neighbours smaller beside it.
-static void home_draw_channels(void)
+// The games of a tab, played last first (up to `max`, s_games indices); the count.
+static int tab_recent(int tab, int *idx, int max)
 {
-    int k;
-    char text[96];
-    home_corner(UI_WIDTH - 48, 44);
-    for (k = -1; k <= 1; k += 2)
+    int n = 0, k, j;
+    for (k = 0; k < (int)s_games.size(); k++)
     {
-        const int i = s_homeSel + k;
-        float x;
-        if (i < 0 || i >= DOCK_COUNT) continue;
-        x = k < 0 ? 100.0f : UI_WIDTH - 100.0f - 240;
-        UiRoundRect(x, 220, 240, 280, UiPanelRadius(18), UiAlpha(s_dockCols[i], 0.6f), UiAlpha(s_dockCols[i], 0.5f));
-        dock_icon(i, x + 120, 320, 2.4f, 0, 1);
-        UiText(UI_BOLD, 18, x + 120, 410, COL_TEXT, s_dockNames[i], UI_CENTER);
-        dock_sub(i, text, sizeof(text));
-        if (text[0]) UiText(UI_REGULAR, 13, x + 120, 436, D3DCOLOR_ARGB(235, 255, 255, 255), text, UI_CENTER);
+        if (!in_tab(s_games[k], tab)) continue;
+        if (n == max && s_games[idx[max - 1]].lastPlayed >= s_games[k].lastPlayed) continue;   // full: only a newer one comes in
+        for (j = n < max ? n : max - 1; j > 0 && s_games[idx[j - 1]].lastPlayed < s_games[k].lastPlayed; j--) idx[j] = idx[j - 1];
+        idx[j] = k;
+        if (n < max) n++;
     }
-    {
-        const float x = 370, y = 180, w = 540, h = 350;
-        int idx[3], n = dock_recent(s_homeSel, idx, 3), j;
-        UiShadow(x, y + 14, w, h, 22, 40, D3DCOLOR_ARGB(170, 0, 0, 0));
-        UiRoundRect(x, y, w, h, UiPanelRadius(22), s_dockCols[s_homeSel], UiAlpha(s_dockCols[s_homeSel], 0.85f));
-        UiRoundRing(x, y, w, h, UiPanelRadius(22), 3, D3DCOLOR_ARGB(230, 255, 255, 255));
-        dock_icon(s_homeSel, x + 52, y + 52, 2.2f, 0, 1);
-        UiText(UI_BOLD, 30, x + 30, y + h - 62, COL_TEXT, s_dockNames[s_homeSel], UI_LEFT);
-        dock_sub(s_homeSel, text, sizeof(text));
-        UiText(UI_REGULAR, 15, x + 30, y + h - 28, D3DCOLOR_ARGB(235, 255, 255, 255), text, UI_LEFT);
-        for (j = 0; j < n; j++) DrawGameCover(&s_games[idx[n - 1 - j]], x + w - 30 - (j + 1) * 112.0f, y + 40, 100, 140);
-    }
-    for (k = 0; k < DOCK_COUNT; k++)
-        UiCircle(UI_WIDTH * 0.5f - (DOCK_COUNT - 1) * 10 + k * 20.0f, 566, 4, k == s_homeSel ? COL_TEXT : D3DCOLOR_ARGB(255, 90, 96, 116));
+    return n;
 }
 
-static void home_draw_greet(void)
+// The top of the tile styles: the player (LAIKA 64's, else the Xbox profile's) and who is online on the left, the
+// time and the weather on the right.
+static void home_top(void)
 {
-    static const char *const days[] = { "domingo", "lunes", "martes", "mi\xC3\xA9rcoles", "jueves", "viernes", "s\xC3\xA1" "bado" };
-    static const char *const months[] = { "enero", "febrero", "marzo", "abril", "mayo", "junio", "julio", "agosto", "septiembre", "octubre",
-                                          "noviembre", "diciembre" };
-    static WeatherCity wc[WEATHER_MAX_CITIES];
-    SYSTEMTIME st;
-    char name[32], text[200];
-    int avatar = -1, i, cities;
-    float x;
-    Game *last = home_game();
-    GetLocalTime(&st);
-    // the foot dark for the dock
-    UiRoundRect(0, 300, UI_WIDTH, UI_HEIGHT - 300, 0, D3DCOLOR_ARGB(0, 4, 6, 12), D3DCOLOR_ARGB(230, 4, 6, 12));
-    // the greeting: the LAIKA 64 gamertag (else the Xbox profile's)
+    char name[32], t[48];
+    int avatar = -1;
     if (!LLMyLaika(name, sizeof(name), &avatar))
     {
         avatar = -1;
-        if (XUserGetSigninState(0) == eXUserSigninState_NotSignedIn || XUserGetName(0, name, sizeof(name)) != ERROR_SUCCESS) name[0] = 0;
+        if (XUserGetSigninState(0) == eXUserSigninState_NotSignedIn || XUserGetName(0, name, sizeof(name)) != ERROR_SUCCESS) strcpy(name, "Sin perfil");
     }
-    _snprintf(text, sizeof(text) - 1, "%s%s%s", st.wHour >= 5 && st.wHour < 12 ? "Buenos d\xC3\xAD" "as" : st.wHour >= 12 && st.wHour < 20 ? "Buenas tardes" : "Buenas noches",
-              name[0] ? ", " : "", name);
-    text[sizeof(text) - 1] = 0;
-    if (avatar >= 0 || name[0]) LLAvatar(70, 132, 22, avatar, name);
-    UiTextShadowed(UI_REGULAR, 38, name[0] || avatar >= 0 ? 106 : 48, 132, COL_TEXT, text, UI_LEFT);
-    // the weather, the time, the date
-    x = 48;
-    cities = WeatherGet(wc);
-    if (cities && wc[0].ok)
-    {
-        WeatherIcon(wc[0].code, wc[0].isDay, x + 16, 186, 15, 1.0f);
-        x += 38;
-        x += WeatherTempDraw(UI_REGULAR, 17, x, 186, D3DCOLOR_ARGB(255, 220, 224, 232), wc[0].temp, UI_LEFT);
-        _snprintf(text, sizeof(text) - 1, " en %s  " UI_CH_MIDDOT "  ", wc[0].name);
-        text[sizeof(text) - 1] = 0;
-        x += UiTextShadowed(UI_REGULAR, 17, x, 186, D3DCOLOR_ARGB(255, 220, 224, 232), text, UI_LEFT);
-    }
-    _snprintf(text, sizeof(text) - 1, "%d:%02d  " UI_CH_MIDDOT "  %s %d de %s", st.wHour, st.wMinute, days[st.wDayOfWeek % 7], st.wDay, months[(st.wMonth + 11) % 12]);
-    text[sizeof(text) - 1] = 0;
-    UiTextShadowed(UI_REGULAR, 17, x, 186, D3DCOLOR_ARGB(255, 220, 224, 232), text, UI_LEFT);
-    // "Seguir jugando"
-    if (last)
+    LLAvatar(68, 46, 20, avatar, name);
+    UiTextShadowed(UI_BOLD, 16, 98, 38, COL_TEXT, name, UI_LEFT);
+    if (s_band.ok) _snprintf(t, sizeof(t) - 1, L("%d en l\xC3\xAD" "nea"), s_band.online);
+    else _snprintf(t, sizeof(t) - 1, "LAIKA Online");
+    t[sizeof(t) - 1] = 0;
+    UiCircle(102, 59, 4, s_band.ok ? COL_GREEN : COL_DIM);
+    UiTextShadowed(UI_REGULAR, 12, 112, 59, s_band.ok ? D3DCOLOR_ARGB(255, 150, 225, 160) : COL_DIM, t, UI_LEFT);
+    home_corner(UI_WIDTH - 48, 44);
+}
+
+// A game as a tile: its cover filling it (cut to fit), its name over a dark foot when `named`.
+static void game_tile(const Game &g, float x, float y, float w, float h, int named)
+{
+    CoverTex *c = cover_find(g.titleId);
+    if (c && c->tex && c->w && c->h) UiImageFill(c->tex, x, y, w, h, 0, (float)c->w, (float)c->h, D3DCOLOR_ARGB(255, 255, 255, 255));
+    else draw_cover(g, x, y, w, h, 0, 0);
+    if (named)
     {
         char fit[96];
-        UiRoundRect(48, 224, 420, 84, UiPanelRadius(16), D3DCOLOR_ARGB(70, 255, 255, 255), D3DCOLOR_ARGB(50, 255, 255, 255));
-        UiRoundRing(48, 224, 420, 84, UiPanelRadius(16), 1, D3DCOLOR_ARGB(70, 255, 255, 255));
-        DrawGameCover(last, 62, 234, 46, 64);
-        UiText(UI_REGULAR, 12, 124, 250, COL_DIM, "Seguir jugando", UI_LEFT);
-        UiTextFit(UI_BOLD, 18, 290, last->name, fit, sizeof(fit));
-        UiText(UI_BOLD, 18, 124, 278, COL_TEXT, fit, UI_LEFT);
-        UiFooter(436, 266, "RB:");
+        UiRoundRect(x, y + h * 0.5f, w, h * 0.5f, 0, D3DCOLOR_ARGB(0, 0, 0, 0), D3DCOLOR_ARGB(210, 0, 0, 0));
+        UiTextFit(UI_BOLD, 15, w - 24, g.name, fit, sizeof(fit));
+        UiText(UI_BOLD, 15, x + 12, y + h - 18, COL_TEXT, fit, UI_LEFT);
     }
-    // the dock
+}
+
+// The chosen tile: a white frame around it.
+static void tile_ring(float x, float y, float w, float h)
+{
+    UiRoundRing(x - 7, y - 7, w + 14, h + 14, 3, 4, D3DCOLOR_ARGB(255, 255, 255, 255));
+}
+
+// ---- Style "Canales": a row per section (its tile, then its games played last first), the chosen game's picture
+// behind; up / down the section, left / right the game ----
+#define CHAN_MAX 40
+#define CHAN_ROWS (DOCK_COUNT + 1)   // "Seguir jugando", then the sections
+static int s_chanPos[CHAN_ROWS];   // each row's chosen place (0 a section's tile, then its games; "Seguir jugando" from 1)
+static int s_chanRowSel = 1;
+static float s_chanScroll;
+// The glides: the rows (toward s_homeSel), each row's covers, the white frame along the row; when the chosen one
+// last changed (the text above fades in).
+static float s_chanRowPos = 1, s_chanRowScroll[CHAN_ROWS], s_chanRing;
+static float s_chanInfoAt;
+static int s_chanLastRow = -1, s_chanLastPos = -1;
+
+static int chan_games(int row, int *idx);
+
+// One row at `d` rows from the chosen one (fractional while gliding): 0 big under the words, 1 small peeking under
+// it, -1 gone up; faded out beyond. Row 0 "Seguir jugando" (wide cards), the others a section (its tile, its covers).
+static void chan_row(int row, float d, int chosen)
+{
+    int idx[CHAN_MAX], n = chan_games(row, idx), k;
+    const int wide = row == 0;
+    const float t = d < 0 ? 0.0f : d > 1 ? 1.0f : d, h = 150 - 98 * t, cw = wide ? h * 1.893f : h * 0.711f, step = cw + (wide ? 16 : 12);
+    const float y = 386 + d * 202, a = d < 0 ? 1.0f + d : d > 1 ? 2.0f - d : 1.0f, x0 = wide ? 48.0f : 196.0f;
+    const float target = s_chanPos[row] > (wide ? 3 : 7) ? (float)(s_chanPos[row] - (wide ? 3 : 7)) : 0.0f;
+    char text[96];
+    if (a <= 0.01f) return;
+    s_chanRowScroll[row] += (target - s_chanRowScroll[row]) * 0.22f;
+    if (fabsf(target - s_chanRowScroll[row]) < 0.01f) s_chanRowScroll[row] = target;
+    shift_push(0, 0, a);
+    UiTextShadowed(UI_BOLD, 17, 48, y - 18, chosen ? COL_TEXT : D3DCOLOR_ARGB(255, 210, 214, 224), wide ? "Seguir jugando" : s_dockNames[row - 1], UI_LEFT);
+    for (k = 0; k < n; k++)
     {
-        const float step = 124, w = DOCK_COUNT * step + 24, x0 = (UI_WIDTH - w) * 0.5f;
-        UiRoundRect(x0, 506, w, 112, UiPanelRadius(30), D3DCOLOR_ARGB(200, 20, 24, 36), D3DCOLOR_ARGB(200, 16, 19, 28));
-        UiRoundRing(x0, 506, w, 112, UiPanelRadius(30), 1, D3DCOLOR_ARGB(50, 255, 255, 255));
+        const Game &g = s_games[idx[k]];
+        const float x = x0 + (k - s_chanRowScroll[row]) * step;
+        if (x < x0 - 6 || x > UI_WIDTH) continue;
+        if (wide)
+        {
+            game_tile(g, x, y, cw, h, 0);
+            UiRoundRect(x, y + h * 0.5f, cw, h * 0.5f, 0, D3DCOLOR_ARGB(0, 0, 0, 0), D3DCOLOR_ARGB(215, 0, 0, 0));
+            UiTextFit(UI_BOLD, 14, cw - 24, g.name, text, sizeof(text));
+            if (t < 0.5f) UiText(UI_BOLD, 14, x + 12, y + h - 18, COL_TEXT, text, UI_LEFT);
+        }
+        else game_tile(g, x, y, cw, h, 0);
+    }
+    if (!wide && row - 1 == DOCK_WEATHER && t < 0.5f)
+    {
+        // Clima's row: the next days as its cards
+        WeatherCity c;
+        if (home_wx(&c)) wx_days(&c, x0, y, 7, cw, h, 1);
+    }
+    if (!wide)
+    {
+        UiRect(48, y, 136, h, UiAlpha(s_dockCols[row - 1], 1.0f - 0.15f * t));
+        dock_icon(row - 1, 116, y + h * 0.42f, 2.2f - 0.9f * t, 0, 1);
+        if (t < 0.5f) UiText(UI_BOLD, 13, 60, y + h - 18, COL_TEXT, s_dockTabs[row - 1] >= 0 ? "Ver todos" : "Abrir", UI_LEFT);
+    }
+    if (chosen)
+    {
+        // the white frame glides along the row to the chosen place
+        const float ring = s_chanRing;
+        if (!wide && ring < 0.5f) tile_ring(48, y, 136, h);
+        else tile_ring(x0 + (ring - 1 - s_chanRowScroll[row]) * step, y, cw, h);
+    }
+    shift_pop();
+}
+
+static int chan_games(int row, int *idx)
+{
+    if (row == 0)
+    {
+        // the games played, last first
+        int k, n = tab_recent(TAB_ALL, idx, CHAN_MAX);
+        for (k = 0; k < n && s_games[idx[k]].lastPlayed; k++) {}
+        return k;
+    }
+    return s_dockTabs[row - 1] >= 0 ? tab_recent(s_dockTabs[row - 1], idx, CHAN_MAX) : 0;
+}
+
+// The game chosen in "Canales" (a section's tile chosen: its last played), NULL none.
+static Game *chan_game(int any)
+{
+    int idx[CHAN_MAX], n = chan_games(s_chanRowSel, idx), pos = s_chanPos[s_chanRowSel];
+    if (pos > n) pos = n;
+    if (pos > 0) return &s_games[idx[pos - 1]];
+    return any && n ? &s_games[idx[0]] : NULL;
+}
+
+// Style "Canales": the chosen game's picture over the whole screen, its name and words big on the left with its
+// buttons; under them "Seguir jugando" (wide cards) and a row per section, gliding up and down.
+static void home_draw_channels(void)
+{
+    int idx[CHAN_MAX], n, k, pos;
+    const int row = s_chanRowSel;
+    char text[200], fit[160], ago[32];
+    Game *g;
+    float target;
+    WeatherCity wxc;
+    home_veil(0, 820, 0, UI_HEIGHT, 225);
+    UiRoundRect(0, 0, UI_WIDTH, 110, 0, D3DCOLOR_ARGB(170, 4, 6, 12), D3DCOLOR_ARGB(0, 4, 6, 12));
+    UiRoundRect(0, 360, UI_WIDTH, UI_HEIGHT - 360, 0, D3DCOLOR_ARGB(0, 4, 6, 12), D3DCOLOR_ARGB(245, 4, 6, 12));
+    draw_header("Inicio", 0, 1);
+    n = chan_games(row, idx);
+    if (s_chanPos[row] > n) s_chanPos[row] = n;
+    if (row == 0 && s_chanPos[0] < 1 && n) s_chanPos[0] = 1;
+    pos = s_chanPos[row];
+    g = pos > 0 ? &s_games[idx[pos - 1]] : NULL;
+    if (row != s_chanLastRow || pos != s_chanLastPos)
+    {
+        if (row != s_chanLastRow) s_chanRing = (float)pos;
+        s_chanLastRow = row;
+        s_chanLastPos = pos;
+        s_chanInfoAt = UiTime();
+    }
+    {
+        const float in = (UiTime() - s_chanInfoAt) / 0.25f;
+        target = in > 1 ? 1.0f : in;
+        UiSetShift(-30 * (1.0f - target) * (1.0f - target), 0, target);
+    }
+    // the words: its platform, its name big, its facts, a line of its description, its buttons
+    if (g)
+    {
+        const SsInfo *in = game_info(g);
+        const char *desc = in ? SsDescription(in, SettingsDescLang(&g_settings)) : "";
+        UiTextShadowed(UI_BOLD, 13, 48, 150, D3DCOLOR_ARGB(255, 150, 210, 120), L(s_catNames[g->cat]), UI_LEFT);
+        UiTextFit(UI_BOLD, 52, 760, g->name, fit, sizeof(fit));
+        UiTextShadowed(UI_BOLD, 52, 48, 192, COL_TEXT, fit, UI_LEFT);
+        info_meta(g, in, text, sizeof(text));
+        format_ago(g->lastPlayed, ago, sizeof(ago));
+        if (g->lastPlayed) { strncat(text, "  " UI_CH_MIDDOT "  ", sizeof(text) - strlen(text) - 1); strncat(text, ago, sizeof(text) - strlen(text) - 1); }
+        UiTextFit(UI_REGULAR, 15, 760, text, fit, sizeof(fit));
+        UiTextShadowed(UI_REGULAR, 15, 48, 238, D3DCOLOR_ARGB(255, 220, 224, 232), fit, UI_LEFT);
+        if (desc && desc[0])
+        {
+            UiTextFit(UI_REGULAR, 14, 740, desc, fit, sizeof(fit));
+            UiTextShadowed(UI_REGULAR, 14, 48, 266, COL_DIM, fit, UI_LEFT);
+        }
+        home_button(home_button(48, 292, "A", COL_GREEN, "Jugar", 1), 292, "Y", D3DCOLOR_ARGB(255, 230, 190, 60), "Detalles", 0);
+    }
+    else if (row - 1 == DOCK_WEATHER && home_wx(&wxc))
+    {
+        UiTextShadowed(UI_BOLD, 13, 48, 150, D3DCOLOR_ARGB(255, 120, 200, 230), "CLIMA", UI_LEFT);
+        wx_now(&wxc, 40, 214, 86, 0);
+        home_button(48, 292, "A", COL_GREEN, "Ver el pron\xC3\xB3stico", 1);
+    }
+    else
+    {
+        dock_sub(row - 1, text, sizeof(text));
+        UiTextShadowed(UI_BOLD, 52, 48, 192, COL_TEXT, s_dockNames[row - 1], UI_LEFT);
+        UiTextShadowed(UI_REGULAR, 15, 48, 238, D3DCOLOR_ARGB(255, 220, 224, 232), text, UI_LEFT);
+        home_button(48, 292, "A", COL_GREEN, s_dockTabs[row - 1] >= 0 ? "Ver todos" : "Abrir", 1);
+    }
+    UiSetShift(0, 0, 1);
+    // the rows glide: the chosen one under the words, the next one peeking, the one before going up
+    s_chanRowPos += (row - s_chanRowPos) * 0.2f;
+    if (fabsf(row - s_chanRowPos) < 0.002f) s_chanRowPos = (float)row;
+    s_chanRing += (pos - s_chanRing) * 0.3f;
+    if (fabsf(pos - s_chanRing) < 0.01f) s_chanRing = (float)pos;
+    for (k = CHAN_ROWS - 1; k >= 0; k--)
+    {
+        const float d = k - s_chanRowPos;
+        int tmp[CHAN_MAX];
+        if (k == 0 && !chan_games(0, tmp)) continue;
+        if (d > -1.0f && d < 2.0f) chan_row(k, d, k == row);
+    }
+    UiRoundRect(0, 600, UI_WIDTH, 50, 0, D3DCOLOR_ARGB(0, 4, 6, 12), D3DCOLOR_ARGB(235, 4, 6, 12));
+}
+
+static int home_input_channels(IDirect3DDevice9 *dev, WORD b)
+{
+    int idx[CHAN_MAX], n, minRow = 0;
+    if (!chan_games(0, idx)) minRow = 1;   // (nothing played yet: no "Seguir jugando")
+    if (s_chanRowSel < minRow) s_chanRowSel = minRow;
+    if ((b & XINPUT_GAMEPAD_DPAD_DOWN) && s_chanRowSel + 1 < CHAN_ROWS) s_chanRowSel++;
+    if ((b & XINPUT_GAMEPAD_DPAD_UP) && s_chanRowSel > minRow) s_chanRowSel--;
+    n = chan_games(s_chanRowSel, idx);
+    if ((b & XINPUT_GAMEPAD_DPAD_RIGHT) && s_chanPos[s_chanRowSel] < n) s_chanPos[s_chanRowSel]++;
+    if ((b & XINPUT_GAMEPAD_DPAD_LEFT) && s_chanPos[s_chanRowSel] > (s_chanRowSel == 0 ? 1 : 0)) s_chanPos[s_chanRowSel]--;
+    if (s_chanPos[s_chanRowSel] > 0 && s_chanPos[s_chanRowSel] <= n)
+    {
+        Game *g = &s_games[idx[s_chanPos[s_chanRowSel] - 1]];
+        if (b & XINPUT_GAMEPAD_A) { launch(dev, g); return SCR_HOME; }
+        if (b & XINPUT_GAMEPAD_Y) return home_details(g);
+        return SCR_HOME;
+    }
+    if (!(b & XINPUT_GAMEPAD_A) || s_chanRowSel == 0) return SCR_HOME;
+    return home_open_dock(s_chanRowSel - 1);
+}
+
+// ---- Style "Mosaico": the game played last big and tall on the left (its picture, facts and buttons); on the right
+// LAIKA Online above and the sections as coloured tiles, three by two; the D-pad goes from tile to tile ----
+enum { HT_GAME = 0, HT_DOCK, HT_ONLINE };
+struct HomeTile { float x, y, w, h; int kind, arg; };
+static int s_tileSel;
+
+// The tiles where they are now; the count: the last game big, LAIKA Online, the sections (3 x 2).
+static int tiles_layout(HomeTile *t)
+{
+    const float rx = 796, rw = UI_WIDTH - 48 - rx, gap = 12, cw = (rw - gap * 2) / 3, ch = (294 - gap) / 2;
+    Game *last = home_game();   // (the one the background shows)
+    int idx[1], c = 0, k;
+    if (last || tab_recent(TAB_ALL, idx, 1))
+    {
+        HomeTile h = { 48, 110, rx - 16 - 48, 500, HT_GAME, last ? (int)(last - &s_games[0]) : idx[0] };
+        t[c++] = h;
+    }
+    {
+        HomeTile h = { rx, 110, rw, 190, HT_ONLINE, 0 };
+        t[c++] = h;
+    }
+    for (k = 0; k < DOCK_COUNT; k++)
+    {
+        HomeTile h = { rx + (k % 3) * (cw + gap), 316 + (k / 3) * (ch + gap), cw, ch, HT_DOCK, k };
+        t[c++] = h;
+    }
+    return c;
+}
+
+static void home_draw_tiles(void)
+{
+    HomeTile t[16];
+    const int n = tiles_layout(t);
+    int k;
+    char text[96], ago[32];
+    WeatherCity wxc;
+    int wxHave, wxOn;
+    UiRect(0, 0, UI_WIDTH, UI_HEIGHT, D3DCOLOR_ARGB(50, 8, 10, 16));
+    draw_header("Inicio", 0, 1);
+    if (s_tileSel >= n) s_tileSel = n - 1;
+    wxHave = home_wx(&wxc);
+    wxOn = wxHave && t[s_tileSel].kind == HT_DOCK && t[s_tileSel].arg == DOCK_WEATHER;
+    for (k = 0; k < n; k++)
+    {
+        const HomeTile &h = t[k];
+        float dy;
+        const float a = slot_in(k, &dy);
+        shift_push(0, dy, a);
+        if (h.kind == HT_GAME && wxOn)
+        {
+            // Clima chosen: the big card is the weather now and the next days
+            UiRoundRect(h.x, h.y, h.w, h.h, UiPanelRadius(6), D3DCOLOR_ARGB(235, 25, 70, 120), D3DCOLOR_ARGB(235, 14, 36, 66));
+            UiText(UI_BOLD, 12, h.x + 22, h.y + 28, D3DCOLOR_ARGB(255, 200, 226, 240), "CLIMA", UI_LEFT);
+            wx_now(&wxc, h.x + 18, h.y + 130, 96, 0);
+            wx_days(&wxc, h.x + 22, h.y + h.h - 160, 5, (h.w - 44 - 40) / 5, 130, 1);
+        }
+        else if (h.kind == HT_GAME)
+        {
+            const Game &g = s_games[h.arg];
+            // the last game: its picture (the background's), "Seguir jugando", its name, its facts, its buttons
+            if (s_bg.tex && s_bg.titleId == g.titleId && s_bg.mode == BG_PICTURE)
+                UiImageFill(s_bg.tex, h.x, h.y, h.w, h.h, UiPanelRadius(6), (float)s_bg.w, (float)s_bg.h, D3DCOLOR_ARGB(255, 255, 255, 255));
+            else cover_tile(g, h.x, h.y, h.w, h.h, UiPanelRadius(6));
+            UiRoundRect(h.x, h.y, h.w, 70, 0, D3DCOLOR_ARGB(150, 0, 0, 0), D3DCOLOR_ARGB(0, 0, 0, 0));
+            UiRoundRect(h.x, h.y + h.h * 0.45f, h.w, h.h * 0.55f, 0, D3DCOLOR_ARGB(0, 0, 0, 0), D3DCOLOR_ARGB(235, 0, 0, 0));
+            UiTextShadowed(UI_BOLD, 12, h.x + 22, h.y + 28, D3DCOLOR_ARGB(255, 220, 224, 232), g.lastPlayed ? L("SEGUIR JUGANDO") : L(s_catNames[g.cat]), UI_LEFT);
+            UiTextFit(UI_BOLD, 46, h.w - 44, g.name, text, sizeof(text));
+            UiTextShadowed(UI_BOLD, 46, h.x + 22, h.y + h.h - 128, COL_TEXT, text, UI_LEFT);
+            {
+                char meta[200];
+                info_meta(&g, game_info(&g), meta, sizeof(meta));
+                format_ago(g.lastPlayed, ago, sizeof(ago));
+                if (g.lastPlayed) { strncat(meta, "  " UI_CH_MIDDOT "  ", sizeof(meta) - strlen(meta) - 1); strncat(meta, ago, sizeof(meta) - strlen(meta) - 1); }
+                UiTextFit(UI_REGULAR, 14, h.w - 44, meta, text, sizeof(text));
+                UiTextShadowed(UI_REGULAR, 14, h.x + 22, h.y + h.h - 88, D3DCOLOR_ARGB(255, 220, 224, 232), text, UI_LEFT);
+            }
+            home_button(home_button(h.x + 22, h.y + h.h - 64, "A", COL_GREEN, "Jugar", 1), h.y + h.h - 64, "Y", D3DCOLOR_ARGB(255, 230, 190, 60), "Detalles", 0);
+        }
+        else if (h.kind == HT_DOCK)
+        {
+            UiRoundRect(h.x, h.y, h.w, h.h, UiPanelRadius(6), s_dockCols[h.arg], s_dockCols[h.arg]);
+            if (h.arg == DOCK_WEATHER && wxHave)
+            {
+                // Clima's tile alive: the weather's picture and the temperature
+                WeatherIcon(wxc.code, wxc.isDay, h.x + h.w * 0.5f - 24, h.y + 50, 15, 1.0f);
+                WeatherTempDraw(UI_BOLD, 28, h.x + h.w * 0.5f + 2, h.y + 52, COL_TEXT, wxc.temp, UI_LEFT);
+            }
+            else dock_icon(h.arg, h.x + h.w * 0.5f, h.y + 52, 1.9f, 0, 1);
+            UiText(UI_BOLD, 14, h.x + 12, h.y + h.h - 30, COL_TEXT, s_dockNames[h.arg], UI_LEFT);
+            dock_sub(h.arg, text, sizeof(text));
+            if (text[0]) UiText(UI_REGULAR, 11, h.x + 12, h.y + h.h - 12, D3DCOLOR_ARGB(240, 255, 255, 255), text, UI_LEFT);
+        }
+        else
+        {
+            // LAIKA Online: who is connected and what they play
+            int u;
+            UiRoundRect(h.x, h.y, h.w, h.h, UiPanelRadius(8), D3DCOLOR_ARGB(232, 22, 26, 38), D3DCOLOR_ARGB(232, 18, 21, 32));
+            UiText(UI_BOLD, 18, h.x + 20, h.y + 28, COL_TEXT, "LAIKA Online", UI_LEFT);
+            if (s_band.ok) _snprintf(text, sizeof(text) - 1, L("%d en l\xC3\xAD" "nea  " UI_CH_MIDDOT "  %d salas"), s_band.online, s_band.roomCount);
+            else _snprintf(text, sizeof(text) - 1, "%s", L("Conectando" UI_CH_ELLIPSIS));
+            text[sizeof(text) - 1] = 0;
+            UiCircle(h.x + 24, h.y + 52, 4, s_band.ok ? COL_GREEN : COL_DIM);
+            UiText(UI_REGULAR, 12, h.x + 34, h.y + 52, COL_DIM, text, UI_LEFT);
+            for (u = 0; s_band.ok && u < s_band.users && u < 2; u++)
+            {
+                const OnlineUser &ou = s_band.user[u];
+                const float uy = h.y + 92 + u * 50.0f;
+                LLAvatar(h.x + 36, uy, 16, ou.avatar, ou.name);
+                UiTextFit(UI_BOLD, 13, h.w - 80, ou.name, text, sizeof(text));
+                UiText(UI_BOLD, 13, h.x + 62, uy - 8, COL_TEXT, text, UI_LEFT);
+                UiTextFit(UI_REGULAR, 11, h.w - 80, ou.status[0] ? ou.status : ou.inRoom ? L("En una sala") : L("En el lobby"), text, sizeof(text));
+                UiText(UI_REGULAR, 11, h.x + 62, uy + 10, COL_DIM, text, UI_LEFT);
+            }
+            if (s_band.ok && !s_band.users) UiText(UI_REGULAR, 12, h.x + 20, h.y + 96, COL_DIM, "Nadie conectado ahora", UI_LEFT);
+        }
+        shift_pop();
+        if (k == s_tileSel)
+        {
+            float gx = h.x, gy = h.y, gw = h.w, gh = h.h;
+            GlideRect(0x83, &gx, &gy, &gw, &gh);
+            tile_ring(gx, gy, gw, gh);
+        }
+    }
+}
+
+// The D-pad from tile to tile: the nearest one that way (straight ahead counts more than sideways).
+static int tiles_move(const HomeTile *t, int n, int cur, int dx, int dy)
+{
+    const float cx = t[cur].x + t[cur].w * 0.5f, cy = t[cur].y + t[cur].h * 0.5f;
+    float best = 1e9f;
+    int k, to = cur;
+    for (k = 0; k < n; k++)
+    {
+        float ahead, side;
+        if (k == cur) continue;
+        if (dx > 0) ahead = t[k].x - (t[cur].x + t[cur].w);
+        else if (dx < 0) ahead = t[cur].x - (t[k].x + t[k].w);
+        else if (dy > 0) ahead = t[k].y - (t[cur].y + t[cur].h);
+        else ahead = t[cur].y - (t[k].y + t[k].h);
+        if (ahead < -2) continue;
+        side = dx ? fabsf(t[k].y + t[k].h * 0.5f - cy) : fabsf(t[k].x + t[k].w * 0.5f - cx);
+        if (ahead + side * 1.5f < best) { best = ahead + side * 1.5f; to = k; }
+    }
+    return to;
+}
+
+static int home_input_tiles(IDirect3DDevice9 *dev, WORD b)
+{
+    HomeTile t[16];
+    const int n = tiles_layout(t);
+    if (s_tileSel >= n) s_tileSel = n - 1;
+    if (b & XINPUT_GAMEPAD_DPAD_RIGHT) s_tileSel = tiles_move(t, n, s_tileSel, 1, 0);
+    if (b & XINPUT_GAMEPAD_DPAD_LEFT) s_tileSel = tiles_move(t, n, s_tileSel, -1, 0);
+    if (b & XINPUT_GAMEPAD_DPAD_DOWN) s_tileSel = tiles_move(t, n, s_tileSel, 0, 1);
+    if (b & XINPUT_GAMEPAD_DPAD_UP) s_tileSel = tiles_move(t, n, s_tileSel, 0, -1);
+    if (b & XINPUT_GAMEPAD_RIGHT_SHOULDER) { home_open_tab(TAB_ALL); return SCR_LIBRARY; }
+    if (t[s_tileSel].kind == HT_GAME)
+    {
+        Game *g = &s_games[t[s_tileSel].arg];
+        if (b & XINPUT_GAMEPAD_A) { launch(dev, g); return SCR_HOME; }
+        if (b & XINPUT_GAMEPAD_Y) return home_details(g);
+        return SCR_HOME;
+    }
+    if (!(b & XINPUT_GAMEPAD_A)) return SCR_HOME;
+    if (t[s_tileSel].kind == HT_ONLINE) { OnlineRefresh(); s_toolBack = SCR_HOME; return SCR_ONLINE; }
+    return home_open_dock(t[s_tileSel].arg);
+}
+
+// The game the home's background shows: the chosen one in "Canales", else the one played last.
+static Game *home_bg_game(void)
+{
+    if (g_settings.homeStyle == HOME_CHANNELS) return chan_game(1);
+    return home_game();
+}
+
+// Style "Saludo": the greeting big over the last game's picture, a sentence of the day (the weather, the hours
+// played this week), the last game as a card (X plays it), the sections in a floating dock at the foot.
+static void home_draw_greet(void)
+{
+    WeatherCity wxc;
+    static DWORD weekAt, weekSecs;
+    SYSTEMTIME st;
+    char name[32], text[200];
+    int avatar = -1, i;
+    Game *last = home_game();
+    GetLocalTime(&st);
+    home_veil(0, 900, 0, UI_HEIGHT, 110);
+    UiRoundRect(0, 420, UI_WIDTH, UI_HEIGHT - 420, 0, D3DCOLOR_ARGB(0, 4, 6, 12), D3DCOLOR_ARGB(120, 4, 6, 12));
+    draw_header("Inicio", 0, 1);
+    if (!LLMyLaika(name, sizeof(name), &avatar))
+    {
+        if (XUserGetSigninState(0) == eXUserSigninState_NotSignedIn || XUserGetName(0, name, sizeof(name)) != ERROR_SUCCESS) name[0] = 0;
+    }
+    _snprintf(text, sizeof(text) - 1, "%s%s", st.wHour >= 5 && st.wHour < 12 ? L("Buenos d\xC3\xAD" "as") : st.wHour >= 12 && st.wHour < 20 ? L("Buenas tardes") : L("Buenas noches"),
+              name[0] ? "," : "");
+    text[sizeof(text) - 1] = 0;
+    UiTextShadowed(UI_REGULAR, 28, 48, 128, D3DCOLOR_ARGB(255, 190, 196, 210), text, UI_LEFT);
+    if (name[0]) UiTextShadowed(UI_BOLD, 38, 48, 166, COL_TEXT, name, UI_LEFT);
+    // the sentence of the day
+    if (!weekAt || GetTickCount() - weekAt > 60000)
+    {
+        const DWORD now = GamesNow();
+        weekAt = GetTickCount();
+        weekSecs = 0;
+        activity_load();
+        for (i = 0; i < (int)s_sessions.size(); i++)
+            if (now - s_sessions[i].start < 7 * 86400) weekSecs += s_sessions[i].seconds;
+    }
+    // (the weather: the header shows it)
+    if (weekSecs >= 3600) _snprintf(text, sizeof(text) - 1, L("Llevas %lu h jugadas esta semana"), weekSecs / 3600);
+    else _snprintf(text, sizeof(text) - 1, L("Llevas %lu min jugados esta semana"), weekSecs / 60);
+    text[sizeof(text) - 1] = 0;
+    UiTextShadowed(UI_REGULAR, 14, 48, 202, COL_DIM, text, UI_LEFT);
+    // Clima chosen: the weather now and the next five days, centred, in place of "Seguir jugando"
+    if (s_homeSel == DOCK_WEATHER && home_wx(&wxc))
+    {
+        const float cw = 652, cx = (UI_WIDTH - cw) * 0.5f, cy = 224;
+        UiRoundRect(cx, cy, cw, 210, UiPanelRadius(16), D3DCOLOR_ARGB(170, 20, 24, 36), D3DCOLOR_ARGB(170, 16, 19, 28));
+        wx_now(&wxc, UI_WIDTH * 0.5f, cy + 48, 60, 1);
+        wx_days(&wxc, (UI_WIDTH - (5 * 116 + 40)) * 0.5f, cy + 100, 5, 116, 96, 1);
+    }
+    // "Seguir jugando", discreet: a small see-through card, the cover small, X's hint on its right
+    else if (last)
+    {
+        char fit[96];
+        const float jw = UiTextWidth(UI_REGULAR, 13, L("Jugar")), lw = UiTextWidth(UI_BOLD, 10, L("SEGUIR JUGANDO"));
+        float nw, hx;
+        UiTextFit(UI_BOLD, 18, 420, last->name, fit, sizeof(fit));
+        nw = UiTextWidth(UI_BOLD, 18, fit);
+        hx = 112 + (nw > lw ? nw : lw) + 22;   // X's disc, then "Jugar"
+        UiRoundRect(48, 232, hx + 20 + jw + 16 - 48, 72, UiPanelRadius(10), D3DCOLOR_ARGB(120, 20, 24, 36), D3DCOLOR_ARGB(120, 16, 19, 28));
+        DrawGameCover(last, 58, 240, 40, 56);
+        UiText(UI_BOLD, 10, 112, 254, COL_DIM, "SEGUIR JUGANDO", UI_LEFT);
+        UiText(UI_BOLD, 18, 112, 278, COL_TEXT, fit, UI_LEFT);
+        UiCircle(hx + 10, 268, 10, D3DCOLOR_ARGB(255, 70, 120, 230));
+        UiText(UI_BOLD, 11, hx + 10, 268, COL_TEXT, "X", UI_CENTER);
+        UiText(UI_REGULAR, 13, hx + 26, 268, COL_DIM, "Jugar", UI_LEFT);
+    }
+    // the dock, floating
+    {
+        const float step = 120, w = DOCK_COUNT * step, x0 = (UI_WIDTH - w) * 0.5f;
+        UiRoundRect(x0 - 14, 470, w + 28, 106, UiPanelRadius(30), D3DCOLOR_ARGB(215, 20, 24, 36), D3DCOLOR_ARGB(215, 16, 19, 28));
+        UiRoundRing(x0 - 14, 470, w + 28, 106, UiPanelRadius(30), 1, D3DCOLOR_ARGB(50, 255, 255, 255));
         for (i = 0; i < DOCK_COUNT; i++)
         {
-            const float cx = x0 + 12 + step * (i + 0.5f), cy = 550;
+            const float cx = x0 + step * (i + 0.5f), cy = 512;
             const int sel = i == s_homeSel;
             if (sel)
             {
-                UiRoundRect(cx - 52, 516, 104, 92, UiPanelRadius(20), D3DCOLOR_ARGB(46, 255, 255, 255), D3DCOLOR_ARGB(36, 255, 255, 255));
-                UiRoundRing(cx - 52, 516, 104, 92, UiPanelRadius(20), 2, D3DCOLOR_ARGB(220, 255, 255, 255));
+                float gx = cx - 52, gy = 478, gw = 104, gh = 90;
+                GlideRect(0x81, &gx, &gy, &gw, &gh);
+                UiRoundRect(gx, gy, gw, gh, UiPanelRadius(20), D3DCOLOR_ARGB(46, 255, 255, 255), D3DCOLOR_ARGB(36, 255, 255, 255));
+                UiRoundRing(gx, gy, gw, gh, UiPanelRadius(20), 2, D3DCOLOR_ARGB(220, 255, 255, 255));
             }
-            if (i == DOCK_360)
-            {
-                // a disc
-                UiRoundRing(cx - 17, cy - 17, 34, 34, 17, 3.5f, sel ? COL_TEXT : D3DCOLOR_ARGB(255, 150, 210, 120));
-                UiCircle(cx, cy, 4.5f, sel ? COL_TEXT : D3DCOLOR_ARGB(255, 150, 210, 120));
-            }
-            else
-            {
-                UiSetScale(cx, cy, 1.6f);
-                LLIconCol(s_dockIcons[i], cx, cy, sel);
-                UiSetScale(0, 0, 1);
-            }
-            UiText(sel ? UI_BOLD : UI_REGULAR, 13, cx, 590, COL_TEXT, s_dockNames[i], UI_CENTER);
+            dock_icon(i, cx, cy, 1.6f, sel, 0);
+            UiText(sel ? UI_BOLD : UI_REGULAR, 13, cx, 550, COL_TEXT, s_dockNames[i], UI_CENTER);
         }
     }
 }
@@ -3386,16 +4957,51 @@ static void home_draw(void)
     case HOME_CLOCK: home_draw_clock(); break;
     case HOME_LIST: home_draw_list(); break;
     case HOME_CHANNELS: home_draw_channels(); break;
+    case HOME_TILES: home_draw_tiles(); break;
     default: home_draw_greet(); break;
     }
-    _snprintf(right, sizeof(right) - 1, "Inicio: %s", s_homeStyleNames[g_settings.homeStyle]);
+    _snprintf(right, sizeof(right) - 1, L("Inicio: %s"), L(s_homeStyleNames[g_settings.homeStyle]));
     right[sizeof(right) - 1] = 0;
-    DrawFooter(home_game() ? "A:Abrir|DPAD:Elegir|RB:Seguir jugando|BACK:Estilo|START:Ajustes" : "A:Abrir|DPAD:Elegir|BACK:Estilo|START:Ajustes", right);
+    if (g_settings.homeStyle == HOME_CHANNELS)
+    {
+        DrawFooter(chan_game(0) ? "A:Jugar|Y:Detalles|RB:Biblioteca|BACK:Estilo|START:Ajustes" : "A:Abrir|RB:Biblioteca|BACK:Estilo|START:Ajustes", right);
+        return;
+    }
+    if (g_settings.homeStyle == HOME_TILES)
+    {
+        HomeTile t[16];
+        const int n = tiles_layout(t);
+        DrawFooter(n && s_tileSel < n && t[s_tileSel].kind == HT_GAME ? "A:Jugar|Y:Detalles|RB:Biblioteca|BACK:Estilo|START:Ajustes" :
+                   "A:Abrir|RB:Biblioteca|BACK:Estilo|START:Ajustes", right);
+        return;
+    }
+    if ((g_settings.homeStyle == HOME_CLOCK || g_settings.homeStyle == HOME_GREET) && home_game())
+        DrawFooter("A:Abrir|X:Seguir jugando|RB:Biblioteca|BACK:Estilo|START:Ajustes", right);
+    else DrawFooter("A:Abrir|DPAD:Elegir|RB:Biblioteca|BACK:Estilo|START:Ajustes", right);
 }
 
 // The home's buttons: the screen to go to (SCR_HOME: stay).
 static int home_input(IDirect3DDevice9 *dev, WORD b)
 {
+    if (b & XINPUT_GAMEPAD_BACK)
+    {
+        char text[48];
+        g_settings.homeStyle = (g_settings.homeStyle + 1) % HOME_COUNT;
+        SettingsSave(&g_settings);
+        _snprintf(text, sizeof(text) - 1, L("Inicio: %s"), L(s_homeStyleNames[g_settings.homeStyle]));
+        text[sizeof(text) - 1] = 0;
+        Toast(text);
+        return SCR_HOME;
+    }
+    if (b & XINPUT_GAMEPAD_RIGHT_SHOULDER) { home_open_tab(TAB_ALL); return SCR_LIBRARY; }
+    if (g_settings.homeStyle == HOME_CHANNELS) return home_input_channels(dev, b);
+    if (g_settings.homeStyle == HOME_TILES) return home_input_tiles(dev, b);
+    if ((b & XINPUT_GAMEPAD_X) && (g_settings.homeStyle == HOME_CLOCK || g_settings.homeStyle == HOME_GREET))
+    {
+        Game *last = home_game();
+        if (last) launch(dev, last);
+        return SCR_HOME;
+    }
     if (b & (XINPUT_GAMEPAD_DPAD_RIGHT | XINPUT_GAMEPAD_DPAD_DOWN)) { if (s_homeSel + 1 < DOCK_COUNT) s_homeSel++; }
     if (b & (XINPUT_GAMEPAD_DPAD_LEFT | XINPUT_GAMEPAD_DPAD_UP)) { if (s_homeSel > 0) s_homeSel--; }
     if (b & XINPUT_GAMEPAD_BACK)
@@ -3403,26 +5009,22 @@ static int home_input(IDirect3DDevice9 *dev, WORD b)
         char text[48];
         g_settings.homeStyle = (g_settings.homeStyle + 1) % HOME_COUNT;
         SettingsSave(&g_settings);
-        _snprintf(text, sizeof(text) - 1, "Inicio: %s", s_homeStyleNames[g_settings.homeStyle]);
+        _snprintf(text, sizeof(text) - 1, L("Inicio: %s"), L(s_homeStyleNames[g_settings.homeStyle]));
         text[sizeof(text) - 1] = 0;
         Toast(text);
     }
-    if (b & XINPUT_GAMEPAD_RIGHT_SHOULDER)
-    {
-        Game *last = home_game();
-        if (last) launch(dev, last);
-    }
+    if (b & XINPUT_GAMEPAD_RIGHT_SHOULDER) { home_open_tab(TAB_ALL); return SCR_LIBRARY; }
     if (!(b & XINPUT_GAMEPAD_A)) return SCR_HOME;
-    if (s_dockTabs[s_homeSel] >= 0) { home_open_tab(s_dockTabs[s_homeSel]); return SCR_LIBRARY; }
-    SystemScreenOpen();
-    s_settingsBefore = g_settings;
-    s_settingsBack = SCR_HOME;
-    return SCR_SYSTEM;
+    return home_open_dock(s_homeSel);
 }
 
 // ---- Launching ----
+static Game *s_pinGame;   // the game whose PIN is asked
+static int s_pinPass;     // the PIN was right: the next launch goes through
 static void launch(IDirect3DDevice9 *dev, Game *g)
 {
+    if (!s_pinPass && ParentalNeeds(PA_PLAY, g->path)) { s_pinGame = g; PinOpen(PA_PLAY, g, 0); return; }
+    s_pinPass = 0;
     g->plays++;
     g->lastPlayed = GamesNow();
     GamesSave(s_games);
@@ -3610,8 +5212,8 @@ static void draw_disc_pop(void)
     UiText(UI_BOLD, 12, 548, 198, COL_DIM, "DISCO DETECTADO", UI_LEFT);
     UiTextFit(UI_BOLD, 28, 410, g->name, fit, sizeof(fit));
     UiText(UI_BOLD, 28, 548, 232, COL_TEXT, fit, UI_LEFT);
-    if (d.discs > 1) _snprintf(text, sizeof(text) - 1, "Xbox 360  " UI_CH_MIDDOT "  Disco %d de %d  " UI_CH_MIDDOT "  Title ID %08X", d.disc, d.discs, g->titleId);
-    else _snprintf(text, sizeof(text) - 1, "Xbox 360  " UI_CH_MIDDOT "  Title ID %08X", g->titleId);
+    if (d.discs > 1) _snprintf(text, sizeof(text) - 1, L("Xbox 360  " UI_CH_MIDDOT "  Disco %d de %d  " UI_CH_MIDDOT "  Title ID %08X"), d.disc, d.discs, g->titleId);
+    else _snprintf(text, sizeof(text) - 1, L("Xbox 360  " UI_CH_MIDDOT "  Title ID %08X"), g->titleId);
     text[sizeof(text) - 1] = 0;
     UiText(UI_REGULAR, 14, 548, 262, COL_DIM, text, UI_LEFT);
     for (i = 0; i < 3; i++)
@@ -3625,14 +5227,26 @@ static void draw_disc_pop(void)
     DrawFooter("A:Elegir|Y:Expulsar|B:Cerrar", NULL);
 }
 
-// ---- The boot screen (the approved design): LAIKA 64's intro, short - still stars, the jump to hyperspace, "LAIKA
-// LAUNCH" in the logo's chrome letters flying in from the stars' vanishing point, a flash as it lands, the stars
-// slowing back to points, then black. 2.2 s; A, B or START skip it. ----
+// ---- The boot screen (the approved design, B): the jump to hyperspace; as it slows, eleven stars fly out of the
+// field to their places in the constellation round Laika and thin lines join them; Laika lands in the middle with a
+// little bounce, "LAIKA LAUNCH" under her; then the constellation and the name fade and her head flies, small, to the
+// top left of the home (boot_fly_draw), where it stays. 2.45 s; A, B or START skip it. ----
 #define BOOT_STARS 360
 #define BOOT_FOCAL 520.0f
+#define BOOT_LOGO 500.0f   // the constellation's square (its points are in 600ths of it)
+#define BOOT_HEAD 350.0f   // Laika's height in it
+#define BOOT_CONST 11
 struct BootStar { float x, y, z, ph; D3DCOLOR col; };
 static BootStar s_bootStar[BOOT_STARS];
 static unsigned s_bootSeed = 0x2468ACE1u;
+// the constellation's stars round her, from its centre (the logo's)
+static const float s_bootConst[BOOT_CONST][2] = {
+    { -10.8f, -243.9f }, { 79.1f, -239.8f }, { 184.5f, -143.1f }, { 257.5f, 13.0f }, { 216.9f, 120.4f }, { 75.0f, 249.5f },
+    { -55.8f, 259.6f }, { -175.4f, 190.0f }, { -264.7f, 16.9f }, { -210.4f, -102.2f }, { -151.9f, -200.0f } };
+static float s_bootFrom[BOOT_CONST][2];   // where each one flies in from
+static IDirect3DTexture9 *s_bootHead;      // Laika, big: kept for her flight to the header
+static int s_bootHeadW, s_bootHeadH;
+static float s_bootFlyAt, s_bootFlyX, s_bootFlyY, s_bootFlyH;
 static float boot_rand(float lo, float hi)
 {
     s_bootSeed = s_bootSeed * 1664525u + 1013904223u;
@@ -3677,62 +5291,144 @@ static void boot_stars(float cx, float cy, float v, float dt, float now, float a
     }
 }
 static float boot_ease(float x) { x = x < 0 ? 0 : x > 1 ? 1 : x; return x * x * (3 - 2 * x); }
-// The flight's speed `u` seconds after the jump (LAIKA 64's, twice as quick).
+// 0 to 1 past it a little and back (a landing)
+static float boot_back(float x)
+{
+    x = x < 0 ? 0 : x > 1 ? 1 : x;
+    x -= 1;
+    return 1 + 2.7f * x * x * x + 1.7f * x * x;
+}
+// The flight's speed `u` seconds after the jump: quick up, a moment flat out, slowing to the stars' drift.
 static float boot_speed(float u)
 {
     float s;
-    u *= 2;
     if (u < 0) return 0;
-    if (u < 0.8f) { s = boot_ease(u / 0.8f); return 6.0f * s * s; }
-    if (u < 1.6f) return 6.0f;
-    if (u < 2.5f) { s = boot_ease((u - 1.6f) / 0.9f); return 6.0f * (1 - s) + 0.05f; }
+    if (u < 0.3f) { s = boot_ease(u / 0.3f); return 6.0f * s * s; }
+    if (u < 0.45f) return 6.0f;
+    if (u < 0.85f) { s = boot_ease((u - 0.45f) / 0.4f); return 6.0f * (1 - s) + 0.05f; }
     return 0.05f;
+}
+// The constellation round (cx, cy): its stars `m` of the way from where they flew in from, the lines between them
+// drawn `lines` of their length.
+static void boot_constellation(float cx, float cy, float m, float lines, float a)
+{
+    float p[BOOT_CONST][2];
+    const float upto = lines * (BOOT_CONST - 1);
+    int i;
+    for (i = 0; i < BOOT_CONST; i++)
+    {
+        p[i][0] = s_bootFrom[i][0] + (cx + s_bootConst[i][0] * BOOT_LOGO / 600 - s_bootFrom[i][0]) * m;
+        p[i][1] = s_bootFrom[i][1] + (cy + s_bootConst[i][1] * BOOT_LOGO / 600 - s_bootFrom[i][1]) * m;
+    }
+    for (i = 0; i < BOOT_CONST - 1; i++)
+    {
+        float f = upto - i, xy[4];
+        if (f <= 0) break;
+        if (f > 1) f = 1;
+        xy[0] = p[i][0];
+        xy[1] = p[i][1];
+        xy[2] = p[i][0] + (p[i + 1][0] - p[i][0]) * f;
+        xy[3] = p[i][1] + (p[i + 1][1] - p[i][1]) * f;
+        UiPolyline(xy, 2, 1.4f, 1.0f, D3DCOLOR_ARGB((int)(170 * a), 140, 170, 255));
+    }
+    for (i = 0; i < BOOT_CONST; i++)
+    {
+        const float r = i % 3 == 0 ? 3.2f : 2.0f;
+        UiShadow(p[i][0] - r * 2, p[i][1] - r * 2, r * 4, r * 4, r * 2, r * 5, D3DCOLOR_ARGB((int)(150 * a), 160, 190, 255));
+        UiCircle(p[i][0], p[i][1], r, D3DCOLOR_ARGB((int)(255 * a), 255, 255, 255));
+    }
 }
 
 static void boot_screen(IDirect3DDevice9 *dev)
 {
-    const float total = 2.2f, jump = 0.25f, start = UiTime(), cx = UI_WIDTH * 0.5f, cy = UI_HEIGHT * 0.5f - 20;
-    float last = start;
+    const float total = 2.45f, jump = 0.2f, start = UiTime(), cx = UI_WIDTH * 0.5f, cy = UI_HEIGHT * 0.5f - 40;
+    float last = start, u = 0;
     int i, nw = 0, nh = 0, jumped = 0;
     IDirect3DTexture9 *name = NULL;
     UiInput in;
     u8 *px = h64_png_decode(s_launchNamePng, sizeof(s_launchNamePng), &nw, &nh, LAUNCH_NAME_W * LAUNCH_NAME_H);
     if (px) { name = UiImageCreate(dev, px, nw, nh); free(px); }
+    px = h64_png_decode(s_laikaHeadPng, sizeof(s_laikaHeadPng), &s_bootHeadW, &s_bootHeadH, LAIKA_HEAD_W * LAIKA_HEAD_H);
+    if (px) { s_bootHead = UiImageCreate(dev, px, s_bootHeadW, s_bootHeadH); free(px); }
     UiInputInit(&in);
-    for (i = 0; i < BOOT_STARS; i++) boot_star_new(&s_bootStar[i], cx, cy, 0.4f, 4.0f);
+    for (i = 0; i < BOOT_STARS; i++) boot_star_new(&s_bootStar[i], cx, UI_HEIGHT * 0.5f, 0.4f, 4.0f);
+    for (i = 0; i < BOOT_CONST; i++)
+    {
+        s_bootFrom[i][0] = boot_rand(60, UI_WIDTH - 60);
+        s_bootFrom[i][1] = boot_rand(60, UI_HEIGHT - 60);
+    }
     for (;;)
     {
-        const float now = UiTime(), t = now - start, dt = now - last > 0.1f ? 0.1f : now - last, u = t - jump;
+        const float now = UiTime(), t = now - start, dt = now - last > 0.1f ? 0.1f : now - last;
         const WORD down = UiInputPoll(&in);
-        float fade, v, k;
+        float fade, v, out, sa, k, n;
+        u = t - jump;
         last = now;
         if (t >= total || (t > 0.3f && (down & (XINPUT_GAMEPAD_A | XINPUT_GAMEPAD_B | XINPUT_GAMEPAD_START)))) break;
         if (!jumped && u >= 0) { jumped = 1; xb_audio_ui_sound(XB_SFX_LAUNCH); }
-        fade = (t < 0.2f ? t / 0.2f : 1.0f) * (total - t < 0.3f ? (total - t) / 0.3f : 1.0f);
+        fade = t < 0.2f ? t / 0.2f : 1.0f;
         v = boot_speed(u);
+        out = 1 - boot_ease((u - 1.95f) / 0.25f);   // the constellation and the name, before her flight
         dev->Clear(0, NULL, D3DCLEAR_TARGET, D3DCOLOR_ARGB(255, 2, 2, 8), 1.0f, 0);
         UiBegin(dev);
-        UiShadow(cx - 450, cy - 260, 900, 520, 260, 200, D3DCOLOR_ARGB((int)((26 + 30 * v / 6) * fade), 60, 30, 120));   // a faint nebula
-        boot_stars(cx, cy, v, dt, now, fade);
-        // the letters: from a speck at the vanishing point to their size, a little overshoot as they land
-        k = boot_ease((u - 0.3f) / 0.55f);
-        if (k > 0 && name && nh)
+        UiShadow(cx - 450, cy - 240, 900, 520, 260, 200, D3DCOLOR_ARGB((int)((26 + 30 * v / 6) * fade), 60, 30, 120));   // a faint nebula
+        boot_stars(cx, UI_HEIGHT * 0.5f, v, dt, now, fade);
+        sa = boot_ease((u - 0.25f) / 0.2f) * out * fade;
+        if (sa > 0) boot_constellation(cx, cy, boot_ease((u - 0.35f) / 0.6f), boot_ease((u - 0.9f) / 0.35f), sa);
+        k = boot_back((u - 0.75f) / 0.4f);
+        if (k > 0.02f && s_bootHead && s_bootHeadH)
         {
-            const float b = u - 0.85f, sc = 0.05f + 0.95f * k + (b > 0 && b < 0.25f ? 0.03f * sinf(b / 0.25f * 3.1416f) : 0.0f);
-            const float h = 72 * sc, w = h * nw / nh, al = (k * 2 > 1 ? 1.0f : k * 2) * fade;
-            UiShadow(cx - w * 0.5f, cy - h * 0.5f, w, h, h * 0.5f, 60, D3DCOLOR_ARGB((int)(110 * k * fade), 110, 80, 230));
-            UiImage(name, cx - w * 0.5f, cy - h * 0.5f, w, h, 0, D3DCOLOR_ARGB((int)(255 * al), 255, 255, 255));
+            const float h = BOOT_HEAD * k, w = h * s_bootHeadW / s_bootHeadH;
+            UiShadow(cx - h * 0.45f, cy - h * 0.45f, h * 0.9f, h * 0.9f, h * 0.45f, h * 0.3f, D3DCOLOR_ARGB((int)(80 * out), 90, 70, 220));
+            UiImage(s_bootHead, cx - w * 0.5f, cy - h * 0.5f, w, h, 0, D3DCOLOR_ARGB(255, 255, 255, 255));
         }
-        if (u > 0.8f && u < 1.1f)
+        n = boot_ease((u - 1.15f) / 0.35f) * out;
+        if (n > 0 && name && nh)
         {
-            // the flash as they land
-            const float fa = 1 - fabsf(u - 0.87f) / 0.23f;
-            UiShadow(cx - 480, cy - 120, 960, 240, 120, 120, D3DCOLOR_ARGB((int)(170 * (fa > 0 ? fa : 0) * fade), 235, 230, 255));
+            const float h = 44, w = h * nw / nh;
+            UiImage(name, cx - w * 0.5f, cy + BOOT_LOGO * 0.5f - 4, w, h, 0, D3DCOLOR_ARGB((int)(255 * n), 255, 255, 255));
         }
         UiEnd();
         UiPresent(dev);
     }
-    if (name) UiImageRelease(dev, name);
+    s_brandName = name;   // (kept: Ajustes' brand)
+    s_brandNW = nw;
+    s_brandNH = nh;
+    // her flight to the top of the home, over its first frames (from where she is: small if it was skipped early)
+    s_bootFlyX = cx;
+    s_bootFlyY = cy;
+    s_bootFlyH = BOOT_HEAD * (u > 0.75f ? boot_back((u - 0.75f) / 0.4f) : 0.3f);
+    s_bootFlyAt = UiTime();
+    s_bootFlying = s_bootHead != NULL;
+}
+
+// The end of the boot over the home's first frames: the dark and its stars fading away, Laika's head flying to its
+// place at the top left; then the header draws it there.
+static void boot_fly_draw(void)
+{
+    static float last;
+    const float now = UiTime(), q = (now - s_bootFlyAt) / 0.6f, e = boot_ease(q), a = 1 - boot_ease(q * 1.15f);
+    const float th = HEADER_HEAD_H, tx = 48 + header_head_w() * 0.5f, ty = 39;
+    float h, w;
+    if (!s_bootFlying) return;
+    if (q >= 1)
+    {
+        s_bootFlying = 0;
+        if (!s_brandHead) { s_brandHead = s_bootHead; s_brandHW = s_bootHeadW; s_brandHH = s_bootHeadH; }   // (kept: Ajustes' brand)
+        else UiImageRelease(LLDevice(), s_bootHead);
+        s_bootHead = NULL;
+        return;
+    }
+    if (a > 0)
+    {
+        UiRect(-200, -200, UI_WIDTH + 400, UI_HEIGHT + 400, D3DCOLOR_ARGB((int)(255 * a), 2, 2, 8));
+        boot_stars(UI_WIDTH * 0.5f, UI_HEIGHT * 0.5f, 0.05f, last > 0 && now - last < 0.1f ? now - last : 0.016f, now, a);
+    }
+    last = now;
+    h = s_bootFlyH + (th - s_bootFlyH) * e;
+    w = h * s_bootHeadW / s_bootHeadH;
+    UiImage(s_bootHead, s_bootFlyX + (tx - s_bootFlyX) * e - w * 0.5f, s_bootFlyY + (ty - s_bootFlyY) * e - h * 0.5f, w, h, 0,
+            D3DCOLOR_ARGB(255, 255, 255, 255));
 }
 
 int __cdecl main()
@@ -3750,6 +5446,7 @@ int __cdecl main()
     h64_log_set_sink(file_sink);
     H64_INFO("[main] LAIKA Launch %s", H64_VERSION_STRING);
     MountDrives();
+    BackupApplyPending();   // a restore staged before the restart
 
     SettingsLoad(&g_settings);
     d3d = Direct3DCreate9(D3D_SDK_VERSION);
@@ -3786,7 +5483,9 @@ int __cdecl main()
     CreateDirectoryA(MUSIC_DIR, NULL);
     xb_audio_init();
     SettingsLoad(&g_settings);
+    UiSetTranslate(L);   // everything drawn in the chosen language (ll_lang.cpp)
     SettingsApply(&g_settings);
+    ParentalLoad();
     GamesLoadPaths(&s_paths);
     GamesLoad(&s_games);
     // 0.3: covers by region (ScreenScraper, its answer checked by name: "Crysis" answered Crysis 3 first), the oldest
@@ -3952,14 +5651,15 @@ int __cdecl main()
     TexStart();
     FtpStart();
     OnlineStart();
+    AccountStart();
     WeatherStart();
     UpdateCheckStart(H64_VERSION_STRING);   // GitHub's latest release, in the background
+    SystemSetBackupFlush(backup_flush);
     TuStart();
     DiscStart();
     LibRequestScan(s_paths, s_games);   // new games found at every start, like Aurora
     boot_screen(dev);
-    UiInputInit(&in);
-    UiFade(0.6f);
+    UiInputInit(&in);   // (the start: boot_fly_draw takes the boot's dark away)
 
     for (;;)
     {
@@ -3972,7 +5672,7 @@ int __cdecl main()
             if (UpdateCheckTake(v, sizeof(v)))
             {
                 char text[96];
-                _snprintf(text, sizeof(text) - 1, "LAIKA Launch %s disponible: Ajustes > Consola", v);
+                _snprintf(text, sizeof(text) - 1, L("LAIKA Launch %s disponible: Ajustes > Consola"), v);
                 text[sizeof(text) - 1] = 0;
                 Toast(text);
             }
@@ -3980,6 +5680,31 @@ int __cdecl main()
         g = selected();
         temps_tick();
         notices_update();
+        {
+            // a scan or a scrape asked by hand: the music waits (it goes on where it was when it ends); the ones LAUNCH does by
+            // itself (at every start) leave it playing
+            static DWORD scrapeAt;
+            static int scrapePaused;
+            if (GetTickCount() - scrapeAt >= 500)
+            {
+                LibStatus ls;
+                scrapeAt = GetTickCount();
+                LibGetStatus(&ls);
+                JobStatus js;
+                int wait;
+                JobGet(&js);
+                if (ls.phase == LIB_IDLE && s_manualLib && !scrapePaused && GetTickCount() - s_manualAt > 5000) s_manualLib = 0;
+                // ...and copying, moving or deleting files (Archivos): no music while they go on
+                wait = (ls.phase != LIB_IDLE && s_manualLib) || js.busy;
+                if (wait && !scrapePaused) { scrapePaused = 1; xb_audio_music_pause(1); H64_INFO("[main] music paused: library %d, files %d", ls.phase, js.busy); }
+                else if (!wait && scrapePaused)
+                {
+                    scrapePaused = 0;
+                    s_manualLib = 0;
+                    xb_audio_music_pause(0);
+                }
+            }
+        }
         // the screen saver: after its minutes untouched, any button back (that press does nothing else)
         if (b) s_lastInput = GetTickCount();
         if (s_saver)
@@ -4001,10 +5726,30 @@ int __cdecl main()
             b &= ~XINPUT_GAMEPAD_RIGHT_THUMB;
         }
 
+        if (PinActive())
+        {
+            // the PIN asked: every button a digit; what it was asked for done once it is right
+            if (PinInput(b) == 1)
+                switch (PinWhat())
+                {
+                case PA_PLAY: s_pinPass = 1; if (s_pinGame) launch(dev, s_pinGame); break;
+                case PA_SETTINGS: s_settingsBack = PinArg(); SystemScreenOpen(); s_settingsBefore = g_settings; screen = SCR_SYSTEM; UiFade(0.25f); break;
+                case PA_HIDDEN: hidden_toggle(); break;
+                case PA_EXIT: quick_leave(dev, PinArg()); break;
+                }
+            b = 0;
+        }
+        else if (!s_saver) music_stick();
         if (disc_input(dev, b, &screen)) b = 0;
         if (s_quickOpen)
         {
-            if (quick_input(dev, b)) { s_settingsBack = screen; SystemScreenOpen(); s_settingsBefore = g_settings; screen = SCR_SYSTEM; UiFade(0.25f); }
+            const int q = quick_input(dev, b);
+            if (q == 2) { FilesScreenOpen(); s_toolBack = screen; screen = SCR_FILES; UiFade(0.25f); }
+            else if (q)
+            {
+                if (ParentalNeeds(PA_SETTINGS, NULL)) PinOpen(PA_SETTINGS, NULL, screen);
+                else { s_settingsBack = screen; SystemScreenOpen(); s_settingsBefore = g_settings; screen = SCR_SYSTEM; UiFade(0.25f); }
+            }
             b = 0;
         }
         g = selected();
@@ -4027,9 +5772,12 @@ int __cdecl main()
             {
                 char text[64];
                 g_settings.view = (g_settings.view + 1) % VIEW_COUNT;
+                if (g_settings.view == VIEW_SHELF) g_settings.view = (g_settings.view + 1) % VIEW_COUNT;   // (the shelf: gone)
+                g_settings.tabView[s_tab] = g_settings.view;   // this tab only
                 SettingsSave(&g_settings);
+                view_enter();
                 s_pos = (float)s_sel;
-                _snprintf(text, sizeof(text) - 1, "Vista: %s", s_viewNames[g_settings.view]);
+                _snprintf(text, sizeof(text) - 1, L("Vista: %s"), L(s_viewNames[g_settings.view]));
                 text[sizeof(text) - 1] = 0;
                 Toast(text);
             }
@@ -4040,8 +5788,9 @@ int __cdecl main()
                 s_tab = (s_tab + (b & XINPUT_GAMEPAD_RIGHT_SHOULDER ? 1 : TAB_COUNT - 1)) % TAB_COUNT;
                 build_view();
                 s_pos = (float)s_sel;
-                if (s_tab == TAB_RECENT) _snprintf(text, sizeof(text) - 1, "%s", s_tabNames[s_tab]);
-                else _snprintf(text, sizeof(text) - 1, "%s  " UI_CH_MIDDOT "  %d", s_tabNames[s_tab], tab_count(s_tab));
+                view_enter();
+                if (s_tab == TAB_RECENT) _snprintf(text, sizeof(text) - 1, "%s", L(s_tabNames[s_tab]));
+                else _snprintf(text, sizeof(text) - 1, "%s  " UI_CH_MIDDOT "  %d", L(s_tabNames[s_tab]), tab_count(s_tab));
                 text[sizeof(text) - 1] = 0;
                 Toast(text);
             }
@@ -4067,7 +5816,7 @@ int __cdecl main()
                 else if (want == GOWANT_CONTENT) { ContentScreenOpen(g); screen = SCR_CONTENT; UiFade(0.25f); }
                 else if (want == GOWANT_INFO) s_detInfo = 1;
             }
-            else if (!g || details_input(dev, g, b)) screen = SCR_LIBRARY;
+            else if (!g || details_input(dev, g, b)) { screen = s_detBack; s_detBack = SCR_LIBRARY; }
             break;
         case SCR_MENU:
             menu_nav(b);
@@ -4083,14 +5832,11 @@ int __cdecl main()
                 case MENU_SEARCH: search_open(); screen = SCR_SEARCH; break;
                 case MENU_ACTIVITY: activity_load(); screen = SCR_ACTIVITY; break;
                 case MENU_UPDATES: TuAllScreenOpen(s_games); screen = SCR_TUALL; break;
-                case MENU_SYSTEM: SystemScreenOpen(); s_settingsBefore = g_settings; screen = SCR_SYSTEM; break;
-                case MENU_HIDDEN:
-                    g_settings.showHidden = !g_settings.showHidden;
-                    SettingsSave(&g_settings);
-                    remember_selection();
-                    build_view();
-                    Toast(g_settings.showHidden ? "Juegos ocultos visibles" : "Juegos ocultos sin mostrar");
+                case MENU_SYSTEM:
+                    if (ParentalNeeds(PA_SETTINGS, NULL)) PinOpen(PA_SETTINGS, NULL, s_settingsBack);
+                    else { SystemScreenOpen(); s_settingsBefore = g_settings; screen = SCR_SYSTEM; }
                     break;
+                case MENU_HIDDEN: hidden_ask(); break;
                 }
                 if (screen != SCR_MENU) UiFade(0.25f);
                 if (screen == SCR_SCAN) { s_scanPop = 0; s_picking = 0; }
@@ -4143,15 +5889,17 @@ int __cdecl main()
             else if (r == 6) { activity_load(); screen = SCR_ACTIVITY; }
             else if (r == 7) { s_scanPop = 0; s_picking = 0; screen = SCR_SCAN; }
             else if (r == 8) { TuAllScreenOpen(s_games); screen = SCR_TUALL; }
-            else if (r == 9)
-            {
-                g_settings.showHidden = !g_settings.showHidden;
-                SettingsSave(&g_settings);
-                remember_selection();
-                build_view();
-                Toast(g_settings.showHidden ? "Juegos ocultos visibles" : "Juegos ocultos sin mostrar");
-            }
+            else if (r == 9) hidden_ask();
             else if (r == 10) { WeatherScreenOpen(); screen = SCR_WEATHER; }
+            else if (r == 12)
+            {
+                // a backup restored (staged): LAUNCH started again without saving over it
+                H64_INFO("[main] LAIKA Launch started again to restore a backup");
+                fans_on_exit();
+                xb_audio_music_stop();
+                UiImageFlush(dev);
+                XLaunchNewImage("game:\\default.xex", 0);
+            }
             else if (r == 11)
             {
                 // the update installed: LAUNCH started again (its new default.xex)
@@ -4161,12 +5909,11 @@ int __cdecl main()
                 XLaunchNewImage("game:\\default.xex", 0);
                 SettingsApply(&g_settings);
             }
-            if (r >= 3 && r != 9 && r != 11) UiFade(0.25f);
+            if (r >= 3 && r != 9 && r != 11 && r != 12) UiFade(0.25f);
             break;
         }
         case SCR_ONLINE:
-            OnlineScreenInput(b);
-            if (b & XINPUT_GAMEPAD_B) screen = s_toolBack;
+            if (!OnlineScreenInput(b) && (b & XINPUT_GAMEPAD_B)) screen = s_toolBack;
             break;
         }
 
@@ -4176,7 +5923,7 @@ int __cdecl main()
         covers_update(dev);
         textures_take(dev);
         GameOptsUpdate();
-        if (screen == SCR_HOME) bg_update(home_game(), 1);
+        if (screen == SCR_HOME) bg_update(home_bg_game(), 1);
         else bg_update(selected(), screen == SCR_LIBRARY || screen == SCR_DETAILS);
 
         dev->Clear(0, NULL, D3DCLEAR_TARGET, COL_BG, 1.0f, 0);
@@ -4186,11 +5933,17 @@ int __cdecl main()
             // the cinema view: the usual background (the fan art, with its settings) over the whole screen, unless the
             // soft cover of a game without one covers it all
             const int cinema = screen == SCR_LIBRARY && g_settings.view == VIEW_CINEMA && !s_view.empty();
-            if (!cinema || !cinema_soft_whole()) draw_background(screen == SCR_LIBRARY || screen == SCR_DETAILS || screen == SCR_HOME);
+            if (!cinema || !cinema_soft_whole()) draw_background(screen == SCR_LIBRARY || screen == SCR_DETAILS || (screen == SCR_HOME && g_settings.homeStyle == HOME_CHANNELS));
             if (cinema) cinema_back();
             UiZoomPush(1);
         }
-        if (screen != SCR_HOME) draw_header(screen == SCR_SYSTEM, screen == SCR_LIBRARY);
+        if (screen != SCR_HOME && screen != SCR_SYSTEM)   // (Ajustes: its own logo and clock, as LAIKA 64's)
+        {
+            char where[64];
+            _snprintf(where, sizeof(where) - 1, L("Biblioteca  " UI_CH_MIDDOT "  %s"), L(s_tabNames[s_tab]));
+            where[sizeof(where) - 1] = 0;
+            draw_header(screen == SCR_LIBRARY ? where : NULL, screen == SCR_SYSTEM, screen == SCR_LIBRARY);
+        }
         switch (screen)
         {
         case SCR_HOME: OnlineGet(&s_band); home_draw(); break;
@@ -4211,6 +5964,8 @@ int __cdecl main()
         if (screen == SCR_HOME || screen == SCR_LIBRARY || screen == SCR_MENU || screen == SCR_DETAILS) draw_notice();
         draw_disc_pop();
         quick_draw();
+        music_bars();
+        PinDraw();
         if (s_saver) { UiZoomPush(0); draw_saver(); UiZoomPush(1); }
         if (s_toast[0])
         {
@@ -4218,6 +5973,7 @@ int __cdecl main()
             if (age < 2500) UiToast(s_toast, (float)age, 2500.0f);
             else s_toast[0] = 0;
         }
+        boot_fly_draw();
         UiEnd();
         UiPresent(dev);
     }

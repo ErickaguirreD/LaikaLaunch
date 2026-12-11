@@ -25,6 +25,8 @@ extern Settings g_settings;
 IDirect3DDevice9 *LLDevice(void);
 
 void Toast(const char *text);
+// A highlight gliding to (x, y, w, h) instead of jumping; `id` names it (main.cpp).
+void GlideRect(int id, float *x, float *y, float *w, float *h);
 // The selection's ring and the accent, in the borders' colour.
 D3DCOLOR AccentColor(int alpha);
 // A row picked in a list: a lighter body and the accent bar on its left.
@@ -34,9 +36,13 @@ void DrawAvatar(float cx, float cy, float r, const char *name);
 // The screen's title on the left under the header.
 void DrawTitle(const char *title, const char *sub);
 void DrawFooter(const char *hints, const char *right);
+// LAIKA Launch's brand (Laika and the chrome name) fitted in a box: Ajustes' logo.
+void DrawBrand(float x, float y, float w, float h);
+// LAIKA Online opened on Mi cuenta (profiles: on its LAIKA 64 profiles page).
+void OnlineOpenAccount(int profiles);
 
 // Screens of ll_screens.cpp. Each returns 1 when B leaves it.
-void OnlineScreenInput(WORD b);
+int OnlineScreenInput(WORD b);    // 1: B taken (the account page closed), else B leaves the page
 void OnlineScreenDraw(void);
 int FilesScreenInput(WORD b);
 void FilesScreenDraw(void);
@@ -52,8 +58,12 @@ enum
     ROW_UIRES, ROW_UIZOOM, ROW_MENUSTYLE, ROW_BWIDTH, ROW_BCOLOR, ROW_BOPACITY, ROW_POPACITY, ROW_PCOLOR, ROW_PROUND, ROW_FONT, ROW_BAND, ROW_WEATHER, ROW_TEMPS, ROW_TEMPWARN, ROW_TEMPUNIT, ROW_SAVER,
     ROW_NROOMS, ROW_NGAMES, ROW_NPLAYERS,
     ROW_HOMESTYLE, ROW_FTP, ROW_FTPUSER, ROW_FTPPASS, ROW_FTPPORT,
+    ROW_LANG, ROW_MUSICORDER,
     ROW_COUNT
 };
+// A row shown as a switch: 1 on, 0 off (-1: not a switch); a row shown as a bar: its level 0..1 (0: not a bar).
+int SettingsRowSwitch(int row);
+int SettingsRowBar(int row, float *level);
 // The settings' rows by group (Sistema's sections): a group's count and first row, a row's name, icon, value
 // (*swatch > 0: a colour of the effects' palette instead of words) and its change (dir -1 / +1).
 enum { SETGROUP_LIBRARY = 0, SETGROUP_FX, SETGROUP_GAMEBG, SETGROUP_MUSIC, SETGROUP_INTERFACE, SETGROUP_NOTICES, SETGROUP_COUNT };
@@ -97,5 +107,6 @@ void ContentScreenDraw(void);
 void SystemScreenOpen(void);
 int SystemScreenInput(WORD b);       // 3: the files' page, 4: LAIKA Online's
 void SystemScreenDraw(void);
+void SystemSetBackupFlush(void (*flush)(void));   // what saves LAUNCH's state before a backup
 
 #endif

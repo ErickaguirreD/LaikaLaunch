@@ -98,6 +98,13 @@ void UiSetScale(float cx, float cy, float k);
 // What is drawn next moved by (dx, dy) and its alpha multiplied by `fade` (0..1): a part of a screen coming in or
 // going out. UiSetShift(0, 0, 1): as it is again.
 void UiSetShift(float dx, float dy, float fade);
+void UiGetShift(float *dx, float *dy, float *fade);
+// Every point drawn next first passed through fn (x, y in, moved in place; ctx its own): text laid flat, then put on
+// a face seen in 3D (LAUNCH's 3D cases: the spine's name). UiSetWarp(NULL, NULL): none.
+void UiSetWarp(void (*fn)(float *x, float *y, void *ctx), void *ctx);
+// Every text drawn, measured, fitted or wrapped (and the prompts) first passed through fn: the interface's language
+// (LAUNCH: L in ll_lang.cpp). NULL: as given.
+void UiSetTranslate(const char *(*fn)(const char *text));
 void UiClip(float x, float y, float w, float h);
 void UiFade(float seconds);   // the next frames come out of black over `seconds` (a screen's change)
 void UiFadeFrom(float seconds, float from);   // ... from a veil `from` dark (0 to 1): softer   // only inside that box from now on (w or h 0: everywhere)

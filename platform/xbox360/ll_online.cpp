@@ -6,10 +6,12 @@
 
 #include "../../core/common/h64_log.h"
 #include "ll_online.h"
+#include "ll_account.h"
 #include "xb_net.h"
 
 #define SERVER "laika64.laikaemu.workers.dev"
 #define POLL_MS 30000
+#define PRESENCE_MS 120000   // the linked account told to the server this often (with the list): online in LAIKA 64
 
 static CRITICAL_SECTION s_lock;
 static HANDLE s_wake;
@@ -91,13 +93,32 @@ static void parse(char *body, OnlineState *st)
 static DWORD WINAPI online_thread(LPVOID)
 {
     static OnlineState fresh;   // (large: off the stack)
+    DWORD presenceAt = 0;
     for (;;)
     {
         if (NetStart(0))
         {
             u8 *body = NULL;
             u32 len = 0;
-            int status = NetGet(SERVER, "/v1/launch", 1, &body, &len, 128 * 1024, NULL, 0);
+            char path[200] = "/v1/launch";
+            int status;
+            {
+                // every two minutes the linked LAIKA 64 account with it: the player shows online in LAIKA 64
+                // ("LAIKA Launch") at no cost of a request of its own
+                AccountInfo acc;
+                char token[64];
+                AccountGet(&acc);
+                AccountToken(token, sizeof(token));
+                if (acc.linked && token[0] && (!presenceAt || GetTickCount() - presenceAt >= PRESENCE_MS))
+                {
+                    _snprintf(path, sizeof(path) - 1, "/v1/launch?g=%s&t=%s", acc.name, token);
+                    path[sizeof(path) - 1] = 0;
+                    presenceAt = GetTickCount();
+                }
+                SecureZeroMemory(token, sizeof(token));
+            }
+            status = NetGet(SERVER, path, 1, &body, &len, 128 * 1024, NULL, 0);
+            SecureZeroMemory(path, sizeof(path));
             if (status == 200 && body)
             {
                 parse((char *)body, &fresh);

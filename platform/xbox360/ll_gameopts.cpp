@@ -7,9 +7,11 @@
 #include <string.h>
 
 #include "ll_common.h"
+#include "ll_lang.h"
 #include "ll_files.h"
 #include "ll_icons.h"
 #include "ll_media.h"
+#include "ll_parental.h"
 #include "ll_scrape.h"
 #include "ll_ss.h"
 #include "../../core/common/h64_log.h"
@@ -80,7 +82,7 @@ static DWORD WINAPI lists_thread(LPVOID p)
     {
         Thumb *t = &s_thumb[s_thumbs];
         UnityCoverPath(g.titleId, s_unity[i].id, t->host, sizeof(t->host), t->path, sizeof(t->path));
-        if (s_unity[i].official) _snprintf(t->label, sizeof(t->label) - 1, "Oficial  " UI_CH_MIDDOT "  %d", s_unity[i].year);
+        if (s_unity[i].official) _snprintf(t->label, sizeof(t->label) - 1, L("Oficial  " UI_CH_MIDDOT "  %d"), s_unity[i].year);
         else _snprintf(t->label, sizeof(t->label) - 1, "%d", s_unity[i].year);
         s_thumbs++;
     }
@@ -239,16 +241,16 @@ static void rename_poll(void)
 
 // ---- Opening, closing ----
 // The options: each group's rows (ACT_*), in plain words.
-enum { ACT_RENAME = 0, ACT_COVER, ACT_BG, ACT_NAMES, ACT_HIDE, ACT_RESCRAPE, ACT_TU, ACT_CONTENT, ACT_INFO, ACT_COUNT };
+enum { ACT_RENAME = 0, ACT_COVER, ACT_BG, ACT_NAMES, ACT_HIDE, ACT_RESCRAPE, ACT_TU, ACT_CONTENT, ACT_INFO, ACT_LOCK, ACT_COUNT };
 static const char *const s_actNames[ACT_COUNT] = { "Cambiar nombre", "Cambiar portada", "Cambiar fondo", "Nombre de tu regi\xC3\xB3n",
                                                    "Ocultar de la biblioteca", "Buscar de nuevo portada y datos", "Actualizaciones (TU)",
-                                                   "Partidas y contenido", "Informaci\xC3\xB3n t\xC3\xA9" "cnica" };
+                                                   "Partidas y contenido", "Informaci\xC3\xB3n t\xC3\xA9" "cnica", "Bloquear con PIN" };
 static const unsigned char s_actIcons[ACT_COUNT] = { UI_ICON_INTERFACE, UI_ICON_FRAME, UI_ICON_TEXTURE, UI_ICON_GLOBE, UI_ICON_EYE, UI_ICON_RESET,
-                                                     UI_ICON_LOAD, UI_ICON_SAVE, UI_ICON_INFO };
+                                                     UI_ICON_LOAD, UI_ICON_SAVE, UI_ICON_INFO, UI_ICON_NONE };   // (the padlock drawn)
 static const int s_groupLook[] = { ACT_COVER, ACT_BG, ACT_RENAME, ACT_NAMES };
-static const int s_groupMore[] = { ACT_TU, ACT_CONTENT, ACT_HIDE, ACT_RESCRAPE, ACT_INFO };
+static const int s_groupMore[] = { ACT_TU, ACT_CONTENT, ACT_HIDE, ACT_LOCK, ACT_RESCRAPE, ACT_INFO };
 static const int *s_rows = s_groupMore;
-static int s_rowCount = 5, s_group = GOGROUP_MORE;
+static int s_rowCount = 6, s_group = GOGROUP_MORE;
 #define MENU_ROWS s_rowCount
 static int s_wants;   // GOWANT_*: a page of main.cpp's asked for (GameOptsWants)
 
@@ -264,7 +266,7 @@ void GameOptsOpenGroup(Game *g, int group)
     s_game = g;
     s_group = group;
     s_rows = group == GOGROUP_LOOK ? s_groupLook : s_groupMore;
-    s_rowCount = group == GOGROUP_LOOK ? 4 : 5;
+    s_rowCount = group == GOGROUP_LOOK ? 4 : 6;
     s_state = GO_MENU;
     s_sel = 0;
 }
@@ -332,6 +334,18 @@ void GameOptsInput(WORD b)
             {
                 s_wants = act == ACT_TU ? GOWANT_TU : act == ACT_CONTENT ? GOWANT_CONTENT : GOWANT_INFO;
                 s_state = GO_CLOSED;
+            }
+            else if (act == ACT_LOCK)
+            {
+                // locking needs nothing; unlocking the PIN (parental control on)
+                s_state = GO_CLOSED;
+                if (!ParentalLocked(s_game->path))
+                {
+                    ParentalSetLocked(s_game->path, 1);
+                    Toast(ParentalGet()->on ? "Juego bloqueado con PIN" : "Bloqueado: activa el control parental en Ajustes > Consola");
+                }
+                else if (ParentalGet()->on) PinOpen(PA_UNLOCK, s_game, 0);
+                else { ParentalSetLocked(s_game->path, 0); Toast("Juego desbloqueado"); }
             }
             else if (act == ACT_HIDE)
             {
@@ -516,20 +530,23 @@ static void draw_menu(void)
         const float ry = y + 66 + i * rowH;
         if (sel) DrawSelectRow(x + 14, ry, w - 28, rowH - 8);
         UiSetScale(x + 56, ry + (rowH - 8) * 0.5f, 1.3f);
-        LLIconCol(s_actIcons[act], x + 56, ry + (rowH - 8) * 0.5f, sel);
+        if (act == ACT_LOCK) ParentalLockIcon(x + 56, ry + (rowH - 8) * 0.5f + 2, 20, sel ? COL_TEXT : COL_DIM);
+        else LLIconCol(s_actIcons[act], x + 56, ry + (rowH - 8) * 0.5f, sel);
         UiSetScale(0, 0, 1);
-        UiText(sel ? UI_BOLD : UI_REGULAR, 18, x + 92, ry + 22, COL_TEXT, act == ACT_HIDE && s_game->hidden ? "Mostrar en la biblioteca" : s_actNames[act], UI_LEFT);
+        UiText(sel ? UI_BOLD : UI_REGULAR, 18, x + 92, ry + 22, COL_TEXT, act == ACT_HIDE && s_game->hidden ? "Mostrar en la biblioteca" :
+                 act == ACT_LOCK && ParentalLocked(s_game->path) ? "Desbloquear" : s_actNames[act], UI_LEFT);
         switch (act)
         {
-        case ACT_RENAME: _snprintf(sub, sizeof(sub) - 1, "%s%s", s_game->name, s_game->renamed ? "  (puesto a mano)" : ""); break;
-        case ACT_COVER: _snprintf(sub, sizeof(sub) - 1, "%s", s_game->coverLocked ? "Elegida a mano" : "Otra de XboxUnity, ScreenScraper o una tuya"); break;
+        case ACT_RENAME: _snprintf(sub, sizeof(sub) - 1, "%s%s", s_game->name, s_game->renamed ? L("  (puesto a mano)") : ""); break;
+        case ACT_COVER: _snprintf(sub, sizeof(sub) - 1, "%s", s_game->coverLocked ? L("Elegida a mano") : L("Otra de XboxUnity, ScreenScraper o una tuya")); break;
         case ACT_BG:
-            _snprintf(sub, sizeof(sub) - 1, "%s", s_game->bgMode == BG_EFFECT ? "Ahora: fondo animado de LAUNCH" : s_game->bgMode == BG_BLURRED ? "Ahora: portada difuminada" :
-                                                  s_game->bgMode == BG_PICTURE ? "Ahora: una imagen elegida" : "Fanart, capturas, portada difuminada o una tuya");
+            _snprintf(sub, sizeof(sub) - 1, "%s", s_game->bgMode == BG_EFFECT ? L("Ahora: fondo animado de LAUNCH") : s_game->bgMode == BG_BLURRED ? L("Ahora: portada difuminada") :
+                                                  s_game->bgMode == BG_PICTURE ? L("Ahora: una imagen elegida") : L("Fanart, capturas, portada difuminada o una tuya"));
             break;
         case ACT_NAMES: _snprintf(sub, sizeof(sub) - 1, "El nombre como sali\xC3\xB3 en otro pa\xC3\xADs"); break;
-        case ACT_HIDE: _snprintf(sub, sizeof(sub) - 1, "%s", s_game->hidden ? "Est\xC3\xA1 oculto ahora" : "Se puede volver a ver desde START"); break;
+        case ACT_HIDE: _snprintf(sub, sizeof(sub) - 1, "%s", s_game->hidden ? L("Est\xC3\xA1 oculto ahora") : L("Se puede volver a ver desde START")); break;
         case ACT_RESCRAPE: _snprintf(sub, sizeof(sub) - 1, "Si sali\xC3\xB3 el juego equivocado"); break;
+        case ACT_LOCK: _snprintf(sub, sizeof(sub) - 1, "%s", ParentalLocked(s_game->path) ? L("Pide el PIN para jugar") : L("Pedir\xC3\xA1 el PIN del control parental para jugar")); break;
         case ACT_TU: _snprintf(sub, sizeof(sub) - 1, "Bajar y activar actualizaciones de XboxUnity"); break;
         case ACT_CONTENT: _snprintf(sub, sizeof(sub) - 1, "Guardados, DLC y temas de este juego"); break;
         default: _snprintf(sub, sizeof(sub) - 1, "Title ID, carpeta, tipo"); break;
@@ -630,9 +647,9 @@ static void draw_bg(void)
         {
             const SsMedia *m = bg_media(i);
             int fan = i - BGROW_PICTURES < s_ss.fanarts;
-            _snprintf(title, sizeof(title) - 1, "%s %d", fan ? "Fanart" : "Captura", fan ? i - BGROW_PICTURES + 1 : i - BGROW_PICTURES - s_ss.fanarts + 1);
+            _snprintf(title, sizeof(title) - 1, "%s %d", fan ? L("Fanart") : L("Captura"), fan ? i - BGROW_PICTURES + 1 : i - BGROW_PICTURES - s_ss.fanarts + 1);
             title[sizeof(title) - 1] = 0;
-            _snprintf(sub, sizeof(sub) - 1, "ScreenScraper%s%s", m && m->region[0] ? "  " UI_CH_MIDDOT "  " : "", m && m->region[0] ? region_label(m->region) : "");
+            _snprintf(sub, sizeof(sub) - 1, L("ScreenScraper%s%s"), m && m->region[0] ? "  " UI_CH_MIDDOT "  " : "", m && m->region[0] ? region_label(m->region) : "");
             sub[sizeof(sub) - 1] = 0;
         }
         if (i == s_sel) DrawSelectRow(58, y, 402, 58);

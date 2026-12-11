@@ -9,6 +9,28 @@
 static int flag_draw(float, float, float, float, const char *, float) { return 0; }
 #include "ll_icons_body.inc"
 
+// LAIKA 64's settings tiles' moving backgrounds (ll_tilefx.inc), in the selection's colour
+static D3DCOLOR s_fxSel = D3DCOLOR_ARGB(255, 120, 205, 255);
+#define SEL_HI(a) ((s_fxSel & 0x00FFFFFF) | ((D3DCOLOR)(int)(a) << 24))
+static D3DCOLOR kodi_shade(D3DCOLOR c, float k, int a)
+{
+    int r = (int)(((c >> 16) & 255) * k), g = (int)(((c >> 8) & 255) * k), b = (int)((c & 255) * k);
+    return D3DCOLOR_ARGB(a < 0 ? 0 : a > 255 ? 255 : a, r > 255 ? 255 : r, g > 255 ? 255 : g, b > 255 ? 255 : b);
+}
+static D3DCOLOR kodi_light(D3DCOLOR c, float t, int a)
+{
+    int r = (c >> 16) & 255, g = (c >> 8) & 255, b = c & 255;
+    return D3DCOLOR_ARGB(a, r + (int)((255 - r) * t), g + (int)((255 - g) * t), b + (int)((255 - b) * t));
+}
+#include "ll_tilefx.inc"
+#undef SEL_HI
+
+void LLTileFx(int icon, float x, float y, float w, float h, D3DCOLOR sel, float t)
+{
+    s_fxSel = sel;
+    kodi_tile_fx((unsigned char)icon, x, y, w, h, sel, t);
+}
+
 void LLIcon(int icon, float cx, float cy, D3DCOLOR c) { menu_icon(icon, cx, cy, c); }
 D3DCOLOR LLIconColour(int icon, D3DCOLOR base) { return icon_colour(icon, base); }
 

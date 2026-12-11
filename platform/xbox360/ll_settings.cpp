@@ -1,5 +1,6 @@
 // LAIKA Launch - the settings (see ll_settings.h).
 #include "ll_settings.h"
+#include "ll_lang.h"
 
 #include <xtl.h>
 #include <stdio.h>
@@ -20,6 +21,7 @@ static int clampi(int v, int lo, int hi) { return v < lo ? lo : v > hi ? hi : v;
 static void defaults(Settings *s)
 {
     memset(s, 0, sizeof(*s));
+    s->lang = -1;   // the console's
     s->bgEffect = 18;   // BGFX_NEBULA: LAIKA's space
     s->fxSpeed = 100;
     s->musicMode = XB_MUSIC_ORDER;
@@ -48,6 +50,10 @@ static void defaults(Settings *s)
     s->fanRestore = 1;
     s->fanAtStart = 1;
     s->saverMinutes = 5;
+    s->wallFit = UI_FIT_FILL;
+    s->wallSecs = 30;
+    s->wallTrans = UI_TRANS_FADE;
+    s->wallDim = 40;
     s->noticeRooms = 1;
     s->noticeGames = 1;
     s->uiRes = UIRES_720;
@@ -64,6 +70,7 @@ void SettingsLoad(Settings *s)
     FILE *f = fopen(SETTINGS_FILE, "r");
     char line[256];
     int viewNew = 0;   // "view2" read (else "view", of before 0.6, moved past the 3D box)
+    int tabViews = 0;  // "tabviews" read (else every tab on the one view of before)
     defaults(s);
     if (!f) return;
     while (fgets(line, sizeof(line), f))
@@ -109,6 +116,18 @@ void SettingsLoad(Settings *s)
         else if (!strcmp(line, "bgfallback")) s->bgFallback = v;
         else if (!strcmp(line, "view")) { if (!viewNew) s->view = v == 7 ? 0 : v > 7 ? v - 1 : v; }   // before 0.6: 7 was the 3D box
         else if (!strcmp(line, "view2")) { s->view = v; viewNew = 1; }
+        else if (!strcmp(line, "tabviews"))
+        {
+            const char *p = eq;
+            int k;
+            for (k = 0; k < SETTINGS_TABS && *p; k++)
+            {
+                s->tabView[k] = atoi(p);
+                while (*p && *p != ',') p++;
+                if (*p == ',') p++;
+            }
+            tabViews = 1;
+        }
         else if (!strcmp(line, "showhidden")) s->showHidden = v;
         else if (!strcmp(line, "temps")) s->temps = v;
         else if (!strcmp(line, "tempwarn")) s->tempWarn = v;
@@ -131,15 +150,25 @@ void SettingsLoad(Settings *s)
         else if (!strcmp(line, "menustyle")) s->menuStyle = clampi(v, 0, MENUSTYLE_COUNT - 1);
         else if (!strcmp(line, "weatherchip")) s->weatherChip = v ? 1 : 0;
         else if (!strcmp(line, "homestyle")) s->homeStyle = clampi(v, 0, HOME_COUNT - 1);
+        else if (!strcmp(line, "lang")) s->lang = LangFromCode(eq);
         else if (!strcmp(line, "ftp")) s->ftpOn = v ? 1 : 0;
         else if (!strcmp(line, "ftpport")) s->ftpPort = clampi(v, 1, 65535);
         else if (!strcmp(line, "ftpuser")) { if (eq[0]) { strncpy(s->ftpUser, eq, sizeof(s->ftpUser) - 1); s->ftpUser[sizeof(s->ftpUser) - 1] = 0; } }
         else if (!strcmp(line, "ftppass")) { strncpy(s->ftpPass, eq, sizeof(s->ftpPass) - 1); s->ftpPass[sizeof(s->ftpPass) - 1] = 0; }
+        else if (!strcmp(line, "wall")) s->wallOn = v ? 1 : 0;
+        else if (!strcmp(line, "wallfile")) { strncpy(s->wallFile, eq, sizeof(s->wallFile) - 1); s->wallFile[sizeof(s->wallFile) - 1] = 0; }
+        else if (!strcmp(line, "wallfit")) s->wallFit = clampi(v, 0, UI_FIT_COUNT - 1);
+        else if (!strcmp(line, "wallsecs")) s->wallSecs = clampi(v, 0, 3600);
+        else if (!strcmp(line, "walltrans")) s->wallTrans = clampi(v, 0, UI_TRANS_COUNT - 1);
+        else if (!strcmp(line, "wallshuffle")) s->wallShuffle = v ? 1 : 0;
+        else if (!strcmp(line, "walldim")) s->wallDim = clampi(v, 0, 80);
+        else if (!strcmp(line, "musicorder")) s->musicOrder = clampi(v, 0, XB_MUSIC_TRACK);
     }
     fclose(f);
     s->bgEffect = clampi(s->bgEffect, 0, FxCount() - 1);
     s->fxSpeed = clampi(s->fxSpeed, 25, 300);
     s->musicMode = clampi(s->musicMode, 0, XB_MUSIC_OFF);
+    if (s->musicMode != XB_MUSIC_OFF) s->musicOrder = s->musicMode;
     s->musicVolume = clampi(s->musicVolume, 0, 100);
     s->sfxVolume = clampi(s->sfxVolume, 0, 100);
     s->sfxStyle = clampi(s->sfxStyle, 0, XB_SFX_STYLE_COUNT - 1);
@@ -164,6 +193,11 @@ void SettingsLoad(Settings *s)
     s->bgTransition = clampi(s->bgTransition, 0, 2);
     s->bgFallback = clampi(s->bgFallback, 0, 1);
     s->view = clampi(s->view, 0, VIEW_COUNT - 1);
+    {
+        int k;
+        for (k = 0; k < SETTINGS_TABS; k++) s->tabView[k] = tabViews ? clampi(s->tabView[k], 0, VIEW_COUNT - 1) : s->view;
+        for (k = 0; k < SETTINGS_TABS; k++) if (s->tabView[k] == VIEW_SHELF) s->tabView[k] = VIEW_GRID;   // (the shelf view is gone)
+    }
     s->showHidden = clampi(s->showHidden, 0, 1);
     s->temps = clampi(s->temps, 0, TEMPS_COUNT - 1);
     s->tempWarn = clampi(s->tempWarn, 60, 95);
@@ -222,6 +256,15 @@ void SettingsSave(const Settings *s)
             s->fanAtStart, s->saverMinutes, s->noticeRooms, s->noticeGames, s->noticePlayers, s->discAction,
             s->uiRes, s->uiZoom, s->menuStyle, s->weatherChip, s->homeStyle,
             s->ftpOn, s->ftpPort, s->ftpUser, s->ftpPass);
+    {
+        int k;
+        fprintf(f, "lang=%s\n", s->lang >= 0 ? LangCode(s->lang) : "auto");
+        fprintf(f, "wall=%d\nwallfile=%s\nwallfit=%d\nwallsecs=%d\nwalltrans=%d\nwallshuffle=%d\nwalldim=%d\nmusicorder=%d\n", s->wallOn, s->wallFile,
+                s->wallFit, s->wallSecs, s->wallTrans, s->wallShuffle, s->wallDim, s->musicOrder);
+        fprintf(f, "tabviews=");
+        for (k = 0; k < SETTINGS_TABS; k++) fprintf(f, k ? ",%d" : "%d", s->tabView[k]);
+        fprintf(f, "\n");
+    }
     fclose(f);
 }
 
@@ -241,6 +284,7 @@ unsigned long SettingsEdge(const Settings *s, int a)
 
 void SettingsApply(const Settings *s)
 {
+    LangSet(s->lang >= 0 ? s->lang : LangFromConsole());
     static const float rounds[4] = { 0.2f, 0.55f, 1.0f, 1.6f };
     static int musicMode = -1;
     static char musicTrack[128];
@@ -258,6 +302,7 @@ void SettingsApply(const Settings *s)
     UiSetPanelStyle((D3DCOLOR)SettingsEdge(s, (int)(s->borderOpacity * (s->borderWidth > 1 ? 1.4f : 0.4f))), (float)s->borderWidth,
                     s->panelOpacity, rounds[s->panelRound]);
     FxSet(s->bgEffect, s->fxColor, s->fxSpeed);
+    UiSetWallpapers(WALL_DIR, s->wallOn, s->wallFile, s->wallSecs, s->wallTrans, s->wallDim, s->wallFit, s->wallShuffle);
     GamesSetNameSlot(SettingsNameSlot(s));
     xb_audio_set_music_volume(s->musicVolume);
     xb_audio_set_sfx_volume(s->sfxVolume);

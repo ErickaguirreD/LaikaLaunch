@@ -4,6 +4,8 @@
 #ifndef LL_SETTINGS_H
 #define LL_SETTINGS_H
 
+#define SETTINGS_TABS 8   // the library's tabs (main.cpp TAB_COUNT)
+
 struct Settings
 {
     int bgEffect, fxColor[3], fxSpeed;
@@ -34,7 +36,8 @@ struct Settings
     int bgTransition;       // 0 fade, 1 quick fade, 2 cut
     int bgFallback;         // without a picture: 0 the animated background, 1 the cover blurred
     // the library
-    int view;               // VIEW_* (BACK changes it)
+    int view;               // VIEW_*: the tab's now (BACK changes it)
+    int tabView[SETTINGS_TABS];   // each library tab's own view
     int showHidden;         // hidden games shown (dimmed)
     int temps;              // TEMPS_*: the header's temperatures
     int tempWarn;           // degrees C from which a temperature shows red
@@ -55,16 +58,22 @@ struct Settings
     int menuStyle;          // MENUSTYLE_*: START's look
     int weatherChip;        // the weather next to the clock
     int homeStyle;          // HOME_*: the home's look (BACK on it changes it)
+    int lang;               // LANG_* (ll_lang.h); -1 the console's
     int ftpOn, ftpPort;     // LAUNCH's FTP server: on, its port (1..65535)
     char ftpUser[24], ftpPass[24];   // its user and password
+    // wallpapers (game:\wallpapers, as LAIKA 64's): shown, the picture chosen ("": the first), its layout (UI_FIT_*),
+    // seconds each (0: never changes), the transition (UI_TRANS_*), at random, darkened by (0..80)
+    int wallOn, wallFit, wallSecs, wallTrans, wallShuffle, wallDim;
+    char wallFile[128];
+    int musicOrder;         // XB_MUSIC_ORDER / _RANDOM / _TRACK: the music's order (kept while it is off)
 };
 
 enum { VIEW_CAROUSEL = 0, VIEW_GRID, VIEW_LIST, VIEW_SPOTLIGHT, VIEW_SHELF, VIEW_ROWS, VIEW_MOSAIC, VIEW_CINEMA, VIEW_WHEEL,
-       VIEW_COMPACT, VIEW_COUNT };
+       VIEW_COMPACT, VIEW_BOX3D, VIEW_TILES, VIEW_METRO, VIEW_COLUMNS, VIEW_COUNT };   // ROWS: the gallery, COMPACT: the table   // VIEW_BOX3D: the carousel of green 3D cases
 enum { DISC_ASK = 0, DISC_PLAY, DISC_NOTHING, DISC_ACTION_COUNT };
 enum { UIRES_480 = 0, UIRES_720, UIRES_1080, UIRES_COUNT };
 enum { MENUSTYLE_TILES = 0, MENUSTYLE_ROW, MENUSTYLE_COUNT };
-enum { HOME_GREET = 0, HOME_CLOCK, HOME_LIST, HOME_CHANNELS, HOME_COUNT };
+enum { HOME_GREET = 0, HOME_CLOCK, HOME_LIST, HOME_CHANNELS, HOME_TILES, HOME_COUNT };   // CHANNELS: a row per section
 enum { TEMPS_OFF = 0, TEMPS_CPU_GPU, TEMPS_ALL, TEMPS_COUNT };
 
 enum { NAMELANG_AUTO = 0, NAMELANG_ES, NAMELANG_EN, NAMELANG_PT, NAMELANG_FR, NAMELANG_DE, NAMELANG_IT, NAMELANG_JA, NAMELANG_COUNT };
@@ -87,5 +96,6 @@ void SettingsResolution(const Settings *s, int *w, int *h);
 unsigned long SettingsEdge(const Settings *s, int a);
 
 #define MUSIC_DIR "game:\\music"
+#define WALL_DIR "game:\\wallpapers"
 
 #endif

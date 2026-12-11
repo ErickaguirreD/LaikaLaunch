@@ -1,5 +1,6 @@
 // LAIKA Launch - the file manager's model (see ll_files.h).
 #include "ll_files.h"
+#include "ll_lang.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -12,10 +13,10 @@ static const char *const s_drives[] = { "Hdd1:", "Usb0:", "Usb1:", "Usb2:", "Dvd
 
 void FormatSize(ULONGLONG b, char *out, int size)
 {
-    if (b >= 1024ULL * 1024 * 1024) _snprintf(out, size - 1, "%.1f GB", b / (1024.0 * 1024 * 1024));
-    else if (b >= 1024 * 1024) _snprintf(out, size - 1, "%.1f MB", b / (1024.0 * 1024));
-    else if (b >= 1024) _snprintf(out, size - 1, "%d KB", (int)(b / 1024));
-    else _snprintf(out, size - 1, "%d B", (int)b);
+    if (b >= 1024ULL * 1024 * 1024) _snprintf(out, size - 1, L("%.1f GB"), b / (1024.0 * 1024 * 1024));
+    else if (b >= 1024 * 1024) _snprintf(out, size - 1, L("%.1f MB"), b / (1024.0 * 1024));
+    else if (b >= 1024) _snprintf(out, size - 1, L("%d KB"), (int)(b / 1024));
+    else _snprintf(out, size - 1, L("%d B"), (int)b);
     out[size - 1] = 0;
 }
 

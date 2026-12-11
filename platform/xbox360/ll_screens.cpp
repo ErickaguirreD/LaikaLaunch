@@ -6,12 +6,14 @@
 #include <math.h>
 
 #include "ll_common.h"
+#include "ll_lang.h"
 #include "ll_avatars.h"
 #include "ll_files.h"
 #include "ll_ftp.h"
 #include "ll_fx.h"
 #include "ll_icons.h"
 #include "ll_online.h"
+#include "ll_account.h"
 #include "ll_ss.h"
 #include "xb_audio.h"
 
@@ -25,14 +27,631 @@ static void format_clock(int seconds, char *out, int size)
     out[size - 1] = 0;
 }
 
-void OnlineScreenInput(WORD b)
+// ---- Mi cuenta > Perfiles de LAIKA 64: every copy of LAIKA 64 on the console and its profile; one used here, copied to
+// the other copies, or a new one made from here (registered, saved into the copies chosen, LAIKA Launch linked) ----
+enum { PF_LIST = 0, PF_COPY, PF_NEW, PF_WORK };
+static int s_profOpen, s_pf, s_pfSel, s_pfRow, s_pfStep, s_pfMade;   // s_pfMade: the work is a new profile (else a copy)
+static unsigned s_pfMask;                                            // the copies marked (bit i); in PF_NEW bit 31: LAIKA Launch
+static AccountCopy s_pfCopy[ACCOUNT_COPIES_MAX];
+static int s_pfN;
+static char s_pfName[24], s_pfErr[96];
+static int s_pfAvatar = -1, s_pfTab, s_pfCell, s_pfTop;
+static WCHAR s_pfKbW[32];
+static XOVERLAPPED s_pfKbOv;
+static int s_pfKb;
+#define PF_LAUNCH 0x80000000u
+
+static void prof_open(void)
 {
+    s_profOpen = 1;
+    s_pf = PF_LIST;
+    s_pfSel = 0;
+    AccountOpClear();
+    AccountCopiesScan();
+}
+
+static int prof_name_ok(const char *t)
+{
+    const int n = (int)strlen(t);
+    int k;
+    if (n < 3 || n > 15) return 0;
+    for (k = 0; k < n; k++)
+        if (!((t[k] >= 'a' && t[k] <= 'z') || (t[k] >= 'A' && t[k] <= 'Z') || (t[k] >= '0' && t[k] <= '9') || t[k] == '_')) return 0;
+    return 1;
+}
+
+static void prof_keyboard(void)
+{
+    WCHAR def[24];
+    MultiByteToWideChar(CP_UTF8, 0, s_pfName, -1, def, 24);
+    memset(&s_pfKbOv, 0, sizeof(s_pfKbOv));
+    s_pfKbW[0] = 0;
+    if (XShowKeyboardUI(0, VKBD_DEFAULT, def, L"Nombre en LAIKA Online", L"De 3 a 15 letras, n\x00FAmeros o _", s_pfKbW, 16, &s_pfKbOv) == ERROR_IO_PENDING) s_pfKb = 1;
+}
+
+// The new profile's "Guardar en" rows: LAIKA Launch, then each copy.
+static int prof_save_rows(void) { return 1 + s_pfN; }
+
+static void prof_new_open(void)
+{
+    AccountInfo acc;
+    int k;
+    AccountGet(&acc);
+    s_pf = PF_NEW;
+    s_pfStep = 0;
+    s_pfErr[0] = 0;
+    s_pfName[0] = 0;
+    if (s_pfAvatar < 0) s_pfAvatar = LLAvatarTabAt(0, 0);   // (the first animal, as LAIKA 64's picker opens)
+    s_pfTab = LLAvatarTabOf(s_pfAvatar, &s_pfCell);
+    s_pfTop = 0;
+    s_pfRow = 0;
+    // saved where there is no profile yet; LAIKA Launch linked to it unless linked already
+    s_pfMask = acc.linked ? 0 : PF_LAUNCH;
+    for (k = 0; k < s_pfN; k++)
+        if (!s_pfCopy[k].hasProfile) s_pfMask |= 1u << k;
+    prof_keyboard();
+}
+
+static const char *prof_why(const char *why)
+{
+    return !strcmp(why, "taken") ? L("Ese nombre ya lo tiene otro jugador") : !strcmp(why, "name") ? L("Ese nombre no est\xC3\xA1 permitido") :
+           !strcmp(why, "busy") ? L("Demasiados perfiles nuevos desde esta conexi\xC3\xB3n: prueba en una hora") :
+           !strcmp(why, "net") ? L("No se pudo conectar con LAIKA Online") : !strcmp(why, "write") ? L("No se pudo escribir en alguna copia de LAIKA 64") :
+           !strcmp(why, "read") ? L("No se pudo leer el perfil") : !strcmp(why, "linkafter") ? L("Perfil creado, pero no se pudo vincular LAIKA Launch") :
+           L("No se pudo completar");
+}
+
+static int prof_input(WORD b)
+{
+    AccountInfo acc;
+    const int n = s_pfN;
+    AccountGet(&acc);
+    if (s_pfKb)
+    {
+        if (!XHasOverlappedIoCompleted(&s_pfKbOv)) return 0;
+        s_pfKb = 0;
+        if (XGetOverlappedExtendedError(&s_pfKbOv) == ERROR_SUCCESS && s_pfKbW[0])
+        {
+            char t[48];
+            WideCharToMultiByte(CP_UTF8, 0, s_pfKbW, -1, t, sizeof(t), NULL, NULL);
+            strncpy(s_pfName, t, sizeof(s_pfName) - 1);
+            s_pfName[sizeof(s_pfName) - 1] = 0;
+            if (prof_name_ok(s_pfName)) { s_pfErr[0] = 0; s_pfStep = 1; }
+            else strcpy(s_pfErr, "De 3 a 15 letras, n\xC3\xBAmeros o _ (sin espacios ni acentos)");
+        }
+        return 0;
+    }
+    if (s_pf == PF_WORK)
+    {
+        char why[32];
+        const int st = AccountOpState(why, sizeof(why), NULL);
+        if (st == OP_WORKING || !(b & (XINPUT_GAMEPAD_A | XINPUT_GAMEPAD_B))) return 0;
+        AccountOpClear();
+        // a name taken or not allowed: back to it, the rest kept
+        if (st == OP_FAILED && s_pfMade && (!strcmp(why, "taken") || !strcmp(why, "name")))
+        {
+            strcpy(s_pfErr, prof_why(why));
+            s_pf = PF_NEW;
+            s_pfStep = 0;
+            return 0;
+        }
+        s_pf = PF_LIST;
+        return 0;
+    }
+    if (s_pf == PF_COPY)
+    {
+        if (b & XINPUT_GAMEPAD_B) { s_pf = PF_LIST; return 0; }
+        if ((b & XINPUT_GAMEPAD_DPAD_DOWN) && s_pfRow + 1 < n) s_pfRow++;
+        if ((b & XINPUT_GAMEPAD_DPAD_UP) && s_pfRow > 0) s_pfRow--;
+        if ((b & XINPUT_GAMEPAD_A) && s_pfRow != s_pfSel && !(s_pfCopy[s_pfRow].hasProfile && !_stricmp(s_pfCopy[s_pfRow].tag, s_pfCopy[s_pfSel].tag)))
+            s_pfMask ^= 1u << s_pfRow;
+        if ((b & XINPUT_GAMEPAD_X) && s_pfMask)
+        {
+            s_pfMade = 0;
+            AccountCopyProfile(s_pfSel, s_pfMask);
+            s_pf = PF_WORK;
+        }
+        return 0;
+    }
+    if (s_pf == PF_NEW)
+    {
+        if (b & XINPUT_GAMEPAD_B)
+        {
+            if (s_pfStep == 0) s_pf = PF_LIST;
+            else s_pfStep--;
+            return 0;
+        }
+        if (s_pfStep == 0)
+        {
+            if (b & XINPUT_GAMEPAD_A) prof_keyboard();
+            if ((b & XINPUT_GAMEPAD_RIGHT_SHOULDER) && prof_name_ok(s_pfName)) s_pfStep = 1;
+            return 0;
+        }
+        if (s_pfStep == 1)
+        {
+            const int cols = 8, cells = LLAvatarTabCount(s_pfTab), rows = (cells + cols - 1) / cols;
+            int row = s_pfCell / cols, col = s_pfCell % cols;
+            if (b & (XINPUT_GAMEPAD_LEFT_SHOULDER | XINPUT_GAMEPAD_RIGHT_SHOULDER))
+            {
+                s_pfTab = (s_pfTab + ((b & XINPUT_GAMEPAD_RIGHT_SHOULDER) ? 1 : LL_AVATAR_TABS - 1)) % LL_AVATAR_TABS;
+                s_pfCell = s_pfTop = 0;
+                s_pfAvatar = LLAvatarTabAt(s_pfTab, 0);
+                return 0;
+            }
+            if (b & XINPUT_GAMEPAD_DPAD_LEFT) col = (col + cols - 1) % cols;
+            if (b & XINPUT_GAMEPAD_DPAD_RIGHT) col = (col + 1) % cols;
+            if (b & XINPUT_GAMEPAD_DPAD_UP) row = (row + rows - 1) % rows;
+            if (b & XINPUT_GAMEPAD_DPAD_DOWN) row = (row + 1) % rows;
+            s_pfCell = row * cols + col;
+            if (s_pfCell >= cells) s_pfCell = cells - 1;
+            s_pfAvatar = LLAvatarTabAt(s_pfTab, s_pfCell);
+            if (b & XINPUT_GAMEPAD_A) { s_pfStep = 2; s_pfRow = 0; }
+            return 0;
+        }
+        if ((b & XINPUT_GAMEPAD_DPAD_DOWN) && s_pfRow + 1 < prof_save_rows()) s_pfRow++;
+        if ((b & XINPUT_GAMEPAD_DPAD_UP) && s_pfRow > 0) s_pfRow--;
+        if (b & XINPUT_GAMEPAD_A) s_pfMask ^= s_pfRow ? 1u << (s_pfRow - 1) : PF_LAUNCH;
+        if ((b & XINPUT_GAMEPAD_X) && s_pfMask)
+        {
+            s_pfMade = 1;
+            AccountCreate(s_pfName, s_pfAvatar, s_pfMask & ~PF_LAUNCH, (s_pfMask & PF_LAUNCH) != 0);
+            s_pf = PF_WORK;
+        }
+        return 0;
+    }
+    // the list
+    if (b & XINPUT_GAMEPAD_B) { s_profOpen = 0; return 0; }
+    if ((b & XINPUT_GAMEPAD_DPAD_DOWN) && s_pfSel + 1 < n) s_pfSel++;
+    if ((b & XINPUT_GAMEPAD_DPAD_UP) && s_pfSel > 0) s_pfSel--;
+    if (b & XINPUT_GAMEPAD_Y) { prof_new_open(); return 0; }
+    if (s_pfSel >= n || !s_pfCopy[s_pfSel].hasProfile) return 0;
+    if (b & XINPUT_GAMEPAD_A)
+    {
+        // linked with it: the account page shows how it goes
+        AccountLinkCopy(s_pfSel);
+        s_profOpen = 0;
+        return 0;
+    }
+    if ((b & XINPUT_GAMEPAD_X) && n > 1)
+    {
+        int k;
+        s_pf = PF_COPY;
+        s_pfRow = s_pfSel == 0 ? 1 : 0;
+        s_pfMask = 0;
+        for (k = 0; k < n; k++)
+            if (k != s_pfSel && !(s_pfCopy[k].hasProfile && !_stricmp(s_pfCopy[k].tag, s_pfCopy[s_pfSel].tag))) s_pfMask |= 1u << k;
+    }
+    return 0;
+}
+
+static void prof_check(float x, float cy, int on, int enabled)
+{
+    UiRoundRect(x, cy - 11, 22, 22, 5, on ? D3DCOLOR_ARGB(255, 70, 150, 90) : D3DCOLOR_ARGB(255, 40, 46, 62),
+                on ? D3DCOLOR_ARGB(255, 70, 150, 90) : D3DCOLOR_ARGB(255, 40, 46, 62));
+    UiRoundRing(x, cy - 11, 22, 22, 5, 1, enabled ? D3DCOLOR_ARGB(140, 255, 255, 255) : D3DCOLOR_ARGB(50, 255, 255, 255));
+    if (on) UiLine(x + 5, cy, x + 10, cy + 6, 3, COL_TEXT), UiLine(x + 10, cy + 6, x + 18, cy - 6, 3, COL_TEXT);
+}
+
+static void prof_key(float x, float cy, const char *k, D3DCOLOR col, const char *label, const char *sub)
+{
+    UiCircle(x, cy, 11, col);
+    UiText(UI_BOLD, 12, x, cy, COL_TEXT, k, UI_CENTER);
+    UiText(UI_BOLD, 16, x + 20, cy, COL_TEXT, label, UI_LEFT);
+    if (sub) UiText(UI_REGULAR, 12, x + 20, cy + 24, COL_DIM, sub, UI_LEFT);
+}
+
+#define PF_GREEN D3DCOLOR_ARGB(255, 70, 170, 90)
+#define PF_BLUE D3DCOLOR_ARGB(255, 70, 120, 230)
+#define PF_YELLOW D3DCOLOR_ARGB(255, 230, 190, 60)
+#define PF_RED D3DCOLOR_ARGB(255, 220, 80, 80)
+
+static void prof_draw(void)
+{
+    AccountInfo acc;
+    char t[200], country[4];
+    int k;
+    AccountGet(&acc);
+    AccountCountry(country, sizeof(country));
+    s_pfN = AccountCopies(s_pfCopy, ACCOUNT_COPIES_MAX);
+    if (s_pfSel >= s_pfN) s_pfSel = s_pfN ? s_pfN - 1 : 0;
+    UiText(UI_BOLD, 26, 48, 104, COL_TEXT, s_pf == PF_NEW ? "Crear perfil de LAIKA" : "Perfiles de LAIKA 64", UI_LEFT);
+
+    if (s_pf == PF_NEW)
+    {
+        static const char *const steps[3] = { "1  Nombre", "2  Avatar", "3  Guardar" };
+        const int cols = 8, cells = LLAvatarTabCount(s_pfTab), rows = (cells + cols - 1) / cols, vis = 3;
+        UiPanel(48, 128, 772, 484, 12);
+        for (k = 0; k < 3; k++)
+        {
+            const float x = 72 + k * 248;
+            const D3DCOLOR c = k == s_pfStep ? AccentColor(255) : k < s_pfStep ? D3DCOLOR_ARGB(255, 50, 90, 170) : D3DCOLOR_ARGB(255, 40, 46, 62);
+            UiRoundRect(x, 146, 232, 30, 15, c, c);
+            UiText(UI_BOLD, 13, x + 116, 161, COL_TEXT, steps[k], UI_CENTER);
+        }
+        if (s_pfStep == 0)
+        {
+            UiText(UI_REGULAR, 13, 72, 214, COL_DIM, "Nombre en LAIKA Online", UI_LEFT);
+            UiRoundRect(72, 230, 460, 46, 8, D3DCOLOR_ARGB(255, 40, 46, 62), D3DCOLOR_ARGB(255, 40, 46, 62));
+            UiRoundRing(72, 230, 460, 46, 8, 2, AccentColor(200));
+            UiText(UI_BOLD, 20, 88, 253, s_pfName[0] ? COL_TEXT : COL_DIM, s_pfName[0] ? s_pfName : "Pulsa A para escribirlo", UI_LEFT);
+            if (s_pfErr[0]) UiText(UI_BOLD, 14, 72, 300, PF_RED, s_pfErr, UI_LEFT);
+            else UiText(UI_REGULAR, 13, 72, 300, COL_DIM, "De 3 a 15 letras, n\xC3\xBAmeros o _. Si ya existe, se avisa al crear.", UI_LEFT);
+            if (country[0])
+            {
+                _snprintf(t, sizeof(t) - 1, L("Pa\xC3\xAD" "s: %s (lo pone LAIKA Online seg\xC3\xBAn tu conexi\xC3\xB3n)"), country);
+                t[sizeof(t) - 1] = 0;
+                UiText(UI_REGULAR, 14, 72, 352, COL_TEXT, t, UI_LEFT);
+            }
+            DrawFooter(prof_name_ok(s_pfName) ? "A:Escribir|RB:Siguiente|B:Volver" : "A:Escribir|B:Volver", NULL);
+        }
+        else if (s_pfStep == 1)
+        {
+            // the picker as LAIKA 64's: the tabs (LB/RB), the grid of the one shown, scrolled by rows
+            float x = 72;
+            for (k = 0; k < LL_AVATAR_TABS; k++)
+            {
+                const char *name = L(LLAvatarTabName(k));
+                const float w = UiTextWidth(k == s_pfTab ? UI_BOLD : UI_REGULAR, 13, name) + 20;
+                if (k == s_pfTab) UiRoundRect(x, 196, w, 28, 14, AccentColor(255), AccentColor(255));
+                UiText(k == s_pfTab ? UI_BOLD : UI_REGULAR, 13, x + w * 0.5f, 210, k == s_pfTab ? COL_TEXT : COL_DIM, name, UI_CENTER);
+                x += w + 4;
+            }
+            if (s_pfCell / cols < s_pfTop) s_pfTop = s_pfCell / cols;
+            if (s_pfCell / cols >= s_pfTop + vis) s_pfTop = s_pfCell / cols - vis + 1;
+            for (k = s_pfTop * cols; k < cells && k < (s_pfTop + vis) * cols; k++)
+            {
+                const float cx = 112 + (k % cols) * 88, cy = 290 + (k / cols - s_pfTop) * 96;
+                const int av = LLAvatarTabAt(s_pfTab, k);
+                if (k == s_pfCell)
+                {
+                    UiRoundRect(cx - 40, cy - 40, 80, 80, 18, D3DCOLOR_ARGB(60, 255, 255, 255), D3DCOLOR_ARGB(40, 255, 255, 255));
+                    UiRoundRing(cx - 40, cy - 40, 80, 80, 18, 3, COL_TEXT);
+                }
+                LLAvatar(cx, cy, k == s_pfCell ? 34 : 30, av, s_pfName);
+            }
+            if (rows > vis)
+            {
+                const float trackH = vis * 96 - 16;
+                UiRect(796, 250, 3, trackH, D3DCOLOR_ARGB(60, 255, 255, 255));
+                UiRect(796, 250 + (trackH - trackH * vis / rows) * s_pfTop / (rows - vis), 3, trackH * vis / rows, AccentColor(255));
+            }
+            DrawFooter("A:Elegir|LB/RB:Pesta\xC3\xB1" "a|B:Atr\xC3\xA1s", NULL);
+        }
+        else
+        {
+            UiText(UI_REGULAR, 13, 72, 214, COL_DIM, "Guardar en", UI_LEFT);
+            for (k = 0; k < prof_save_rows(); k++)
+            {
+                const float y = 248 + k * 46;
+                const int on = k ? (s_pfMask >> (k - 1)) & 1 : (s_pfMask & PF_LAUNCH) != 0;
+                if (k == s_pfRow) DrawSelectRow(64, y - 21, 740, 42);
+                prof_check(80, y, on, 1);
+                if (!k) UiText(UI_BOLD, 15, 116, y, COL_TEXT, acc.linked ? "LAIKA Launch (cambia la cuenta vinculada)" : "LAIKA Launch (vincular)", UI_LEFT);
+                else
+                {
+                    const AccountCopy &c = s_pfCopy[k - 1];
+                    const float w = UiText(UI_BOLD, 15, 116, y, COL_TEXT, c.where, UI_LEFT);
+                    if (c.hasProfile) _snprintf(t, sizeof(t) - 1, L("tiene %s: se guarda una copia de seguridad"), c.tag);
+                    else _snprintf(t, sizeof(t) - 1, "%s", L("sin perfil"));
+                    t[sizeof(t) - 1] = 0;
+                    UiText(UI_REGULAR, 13, 116 + w + 12, y, c.hasProfile ? PF_YELLOW : COL_DIM, t, UI_LEFT);
+                }
+            }
+            DrawFooter(s_pfMask ? "A:Marcar|X:Crear perfil|B:Atr\xC3\xA1s" : "A:Marcar|B:Atr\xC3\xA1s", NULL);
+        }
+        // how it will look
+        UiPanel(840, 128, 392, 484, 12);
+        UiText(UI_BOLD, 14, 1036, 160, COL_DIM, "As\xC3\xAD se ver\xC3\xA1", UI_CENTER);
+        UiShadow(1036 - 70, 250 - 70, 140, 140, 70, 26, D3DCOLOR_ARGB(110, 150, 120, 255));
+        LLAvatar(1036, 250, 64, s_pfAvatar, s_pfName[0] ? s_pfName : "?");
+        UiText(UI_BOLD, 26, 1036, 350, COL_TEXT, s_pfName[0] ? s_pfName : "-", UI_CENTER);
+        _snprintf(t, sizeof(t) - 1, "%s  " UI_CH_MIDDOT "  %s", country[0] ? country : "--", L("Nuevo en LAIKA Online"));
+        t[sizeof(t) - 1] = 0;
+        UiText(UI_REGULAR, 13, 1036, 380, COL_DIM, t, UI_CENTER);
+        UiRect(870, 410, 332, 1, D3DCOLOR_ARGB(60, 255, 255, 255));
+        UiCircle(882, 440, 5, COL_GREEN);
+        UiText(UI_REGULAR, 13, 896, 440, COL_TEXT, "En LAIKA Launch: tu cabecera y Mi cuenta", UI_LEFT);
+        UiCircle(882, 474, 5, COL_GREEN);
+        UiText(UI_REGULAR, 13, 896, 474, COL_TEXT, "En LAIKA 64: listo para jugar online", UI_LEFT);
+        UiCircle(882, 508, 5, COL_GREEN);
+        UiText(UI_REGULAR, 13, 896, 508, COL_TEXT, "El mismo perfil en los dos", UI_LEFT);
+        return;
+    }
+
+    // the list of copies (and, over it, the copy or the work's window)
+    if (!s_pfN)
+        UiText(UI_REGULAR, 16, 374, 300, COL_DIM, AccountCopiesScanning() ? "Buscando LAIKA 64 en la consola" UI_CH_ELLIPSIS : "No se encontr\xC3\xB3 LAIKA 64 en esta consola", UI_CENTER);
+    else UiText(UI_REGULAR, 14, 48, 140, COL_DIM, "Copias de LAIKA 64 encontradas en esta consola", UI_LEFT);
+    for (k = 0; k < s_pfN && k < 5; k++)
+    {
+        const int i = s_pfSel > 4 ? s_pfSel - 4 + k : k;
+        const AccountCopy &c = s_pfCopy[i];
+        const float y = 160 + k * 92;
+        const int sel = i == s_pfSel, mine = acc.linked && c.hasProfile && !_stricmp(c.tag, acc.name);
+        if (sel) UiRoundRect(44, y - 4, 660, 88, 14, 0xFFFFFFFF, 0xFFFFFFFF);
+        UiRoundRect(48, y, 652, 80, 12, D3DCOLOR_ARGB(235, 30, 36, 52), D3DCOLOR_ARGB(235, 24, 28, 42));
+        if (c.hasProfile) LLAvatar(92, y + 40, 26, c.avatar, c.tag);
+        else { UiCircle(92, y + 40, 26, D3DCOLOR_ARGB(255, 60, 64, 80)); UiText(UI_BOLD, 22, 92, y + 40, COL_DIM, "?", UI_CENTER); }
+        UiText(UI_BOLD, 19, 134, y + 28, c.hasProfile ? COL_TEXT : COL_DIM, c.hasProfile ? c.tag : "Sin perfil todav\xC3\xAD" "a", UI_LEFT);
+        UiText(UI_REGULAR, 13, 134, y + 56, COL_DIM, c.where, UI_LEFT);
+        UiCircle(452, y + 40, 5, mine ? COL_GREEN : COL_DIM);
+        UiText(UI_BOLD, 13, 464, y + 40, mine ? D3DCOLOR_ARGB(255, 150, 225, 160) : COL_DIM, mine ? "Vinculado a LAIKA Launch" : c.hasProfile ? "Sin vincular" : "Sin perfil", UI_LEFT);
+    }
+    // the one chosen: what can be done with it
+    UiPanel(730, 140, 502, 400, 12);
+    if (s_pfN && s_pfCopy[s_pfSel].hasProfile)
+    {
+        const AccountCopy &c = s_pfCopy[s_pfSel];
+        LLAvatar(790, 204, 36, c.avatar, c.tag);
+        UiText(UI_BOLD, 24, 842, 192, COL_TEXT, c.tag, UI_LEFT);
+        UiText(UI_REGULAR, 14, 842, 220, COL_DIM, c.where, UI_LEFT);
+        UiRect(754, 262, 454, 1, D3DCOLOR_ARGB(60, 255, 255, 255));
+        prof_key(770, 300, "A", PF_GREEN, "Usar en LAIKA Launch", "Tu nombre y avatar aqu\xC3\xAD, y tus n\xC3\xBAmeros de LAIKA Online");
+        if (s_pfN > 1) prof_key(770, 370, "X", PF_BLUE, "Copiar a otra copia de LAIKA 64", "El mismo perfil en las dem\xC3\xA1s carpetas");
+        prof_key(770, s_pfN > 1 ? 440.0f : 370.0f, "Y", PF_YELLOW, "Crear un perfil nuevo", "Desde aqu\xC3\xAD, y guardarlo en LAIKA 64");
+    }
+    else
+    {
+        UiText(UI_BOLD, 20, 981, 220, COL_TEXT, s_pfN ? "Esta copia no tiene perfil" : "Sin LAIKA 64", UI_CENTER);
+        UiText(UI_REGULAR, 14, 981, 252, COL_DIM, "Crea uno aqu\xC3\xAD o copia el de otra carpeta.", UI_CENTER);
+        prof_key(770, 330, "Y", PF_YELLOW, "Crear un perfil nuevo", "Desde aqu\xC3\xAD, y guardarlo en LAIKA 64");
+    }
+    UiText(UI_REGULAR, 12, 754, 520, COL_DIM, "Se busca en Hdd1, Usb0, Usb1 y Usb2", UI_LEFT);
+
+    if (s_pf == PF_COPY)
+    {
+        const AccountCopy &src = s_pfCopy[s_pfSel];
+        int marked = 0;
+        UiRect(0, 0, UI_WIDTH, UI_HEIGHT, D3DCOLOR_ARGB(150, 0, 0, 0));
+        UiRoundRect(290, 120, 700, 480, 16, D3DCOLOR_ARGB(250, 24, 28, 42), D3DCOLOR_ARGB(250, 20, 23, 34));
+        LLAvatar(350, 180, 28, src.avatar, src.tag);
+        _snprintf(t, sizeof(t) - 1, L("Pasar %s a:"), src.tag);
+        t[sizeof(t) - 1] = 0;
+        UiText(UI_BOLD, 22, 396, 170, COL_TEXT, t, UI_LEFT);
+        _snprintf(t, sizeof(t) - 1, L("Desde %s"), src.where);
+        t[sizeof(t) - 1] = 0;
+        UiText(UI_REGULAR, 13, 396, 196, COL_DIM, t, UI_LEFT);
+        for (k = 0; k < s_pfN && k < 5; k++)
+        {
+            const AccountCopy &c = s_pfCopy[k];
+            const float y = 250 + k * 50;
+            const int self = k == s_pfSel, same = !self && c.hasProfile && !_stricmp(c.tag, src.tag), on = (s_pfMask >> k) & 1;
+            marked += on;
+            if (k == s_pfRow) DrawSelectRow(312, y - 22, 656, 44);
+            prof_check(330, y, on, !self && !same);
+            UiText(UI_BOLD, 15, 366, y - 8, self || same ? COL_DIM : COL_TEXT, c.where, UI_LEFT);
+            if (self) strcpy(t, L("De aqu\xC3\xAD se copia"));
+            else if (c.hasProfile) _snprintf(t, sizeof(t) - 1, L("Ahora: %s"), c.tag);
+            else strcpy(t, L("Ahora: sin perfil"));
+            t[sizeof(t) - 1] = 0;
+            UiText(UI_REGULAR, 12, 366, y + 12, COL_DIM, t, UI_LEFT);
+            UiText(UI_REGULAR, 13, 950, y, same || self ? COL_DIM : c.hasProfile ? PF_YELLOW : D3DCOLOR_ARGB(255, 150, 225, 160),
+                   self ? "" : same ? "Ya es el mismo" : c.hasProfile ? "Se reemplaza (con copia de seguridad)" : "Se crea", UI_RIGHT);
+        }
+        UiRoundRect(312, 512, 656, 36, 8, D3DCOLOR_ARGB(40, 220, 160, 40), D3DCOLOR_ARGB(40, 220, 160, 40));
+        UiText(UI_REGULAR, 13, 328, 530, D3DCOLOR_ARGB(255, 240, 210, 140), "Es tu cuenta: quien use esa copia de LAIKA 64 jugar\xC3\xA1 online como t\xC3\xBA.", UI_LEFT);
+        _snprintf(t, sizeof(t) - 1, marked ? L("A:Marcar|X:Copiar (%d)|B:Cancelar") : "A:Marcar|B:Cancelar", marked);
+        t[sizeof(t) - 1] = 0;
+        DrawFooter(t, NULL);
+        return;
+    }
+    if (s_pf == PF_WORK)
+    {
+        char why[32];
+        int written = 0;
+        const int st = AccountOpState(why, sizeof(why), &written);
+        UiRect(0, 0, UI_WIDTH, UI_HEIGHT, D3DCOLOR_ARGB(150, 0, 0, 0));
+        UiRoundRect(340, 170, 600, 380, 16, D3DCOLOR_ARGB(250, 24, 28, 42), D3DCOLOR_ARGB(250, 20, 23, 34));
+        if (st == OP_WORKING)
+        {
+            UiText(UI_BOLD, 22, 640, 330, COL_TEXT, s_pfMade ? "Creando el perfil" UI_CH_ELLIPSIS : "Copiando el perfil" UI_CH_ELLIPSIS, UI_CENTER);
+            for (k = 0; k < 3; k++) UiCircle(614 + k * 26, 380, 6, (int)(GetTickCount() / 400 % 3) == k ? AccentColor(255) : D3DCOLOR_ARGB(255, 70, 78, 100));
+            DrawFooter("", NULL);
+            return;
+        }
+        UiCircle(640, 240, 40, st == OP_DONE ? D3DCOLOR_ARGB(255, 40, 140, 80) : PF_RED);
+        if (st == OP_DONE) { UiLine(620, 240, 636, 256, 7, COL_TEXT); UiLine(636, 256, 662, 224, 7, COL_TEXT); }
+        else UiText(UI_BOLD, 40, 640, 240, COL_TEXT, "!", UI_CENTER);
+        if (st == OP_DONE && s_pfMade) _snprintf(t, sizeof(t) - 1, L("Perfil %s creado"), s_pfName);
+        else if (st == OP_DONE) strcpy(t, L("Perfil copiado"));
+        else strcpy(t, prof_why(why));
+        t[sizeof(t) - 1] = 0;
+        UiText(UI_BOLD, 22, 640, 320, COL_TEXT, t, UI_CENTER);
+        if (st == OP_DONE)
+        {
+            float y = 370;
+            if (s_pfMade) { UiCircle(430, y, 6, COL_GREEN); UiText(UI_REGULAR, 15, 446, y, COL_TEXT, "Registrado en LAIKA Online", UI_LEFT); y += 36; }
+            if (s_pfMade && (s_pfMask & PF_LAUNCH)) { UiCircle(430, y, 6, COL_GREEN); UiText(UI_REGULAR, 15, 446, y, COL_TEXT, "Vinculado a LAIKA Launch", UI_LEFT); y += 36; }
+            if (written)
+            {
+                _snprintf(t, sizeof(t) - 1, written == 1 ? L("Guardado en 1 copia de LAIKA 64") : L("Guardado en %d copias de LAIKA 64"), written);
+                t[sizeof(t) - 1] = 0;
+                UiCircle(430, y, 6, COL_GREEN);
+                UiText(UI_REGULAR, 15, 446, y, COL_TEXT, t, UI_LEFT);
+            }
+            UiText(UI_REGULAR, 13, 640, 520, COL_DIM, "Abre LAIKA 64 desde esa carpeta y ya entra con este perfil.", UI_CENTER);
+        }
+        DrawFooter("A:Aceptar", NULL);
+        return;
+    }
+    DrawFooter(s_pfN && s_pfCopy[s_pfSel].hasProfile ? (s_pfN > 1 ? "A:Usar|X:Copiar|Y:Crear|B:Volver" : "A:Usar|Y:Crear|B:Volver") : "Y:Crear|B:Volver", NULL);
+}
+
+// ---- LAIKA Online > Cuenta: the LAIKA 64 account LAIKA Launch is linked to ----
+static int s_acctOpen;     // the account page shown over the online page
+static int s_acctSel;      // not linked: a profile of this console (AccountLocalAt), the last one a code
+static int s_acctNew;      // a new code asked: started once the old wait has stopped
+static int s_acctUnlink;   // linked: A once more unlinks
+
+static int acct_input(WORD b)
+{
+    AccountInfo acc;
+    int st;
+    const int profiles = AccountLocalCount() < 4 ? AccountLocalCount() : 4;
+    AccountGet(&acc);
+    st = AccountLinkState(NULL, 0, NULL, NULL, 0);
+    if ((b & XINPUT_GAMEPAD_X) && st != ACC_WAITING && st != ACC_ASKING && !AccountBusy()) { s_acctUnlink = 0; prof_open(); return 0; }
+    if (acc.linked)
+    {
+        if (b & XINPUT_GAMEPAD_B) { s_acctOpen = 0; s_acctUnlink = 0; return 1; }
+        if (b & XINPUT_GAMEPAD_Y) AccountStatsRefresh();
+        if (b & XINPUT_GAMEPAD_A)
+        {
+            if (!s_acctUnlink) s_acctUnlink = 1;
+            else { s_acctUnlink = 0; AccountUnlink(); Toast("Cuenta desvinculada"); }
+        }
+        return 0;
+    }
+    if (st == ACC_WAITING || st == ACC_ASKING)
+    {
+        if (b & XINPUT_GAMEPAD_B) { s_acctOpen = 0; return 1; }   // only closes: the code keeps waiting (confirmed meanwhile in LAIKA 64)
+        if ((b & XINPUT_GAMEPAD_Y) && st == ACC_WAITING) { AccountLinkCancel(); s_acctNew = 1; }
+        return 0;
+    }
+    if (b & XINPUT_GAMEPAD_B) { s_acctOpen = 0; return 1; }
+    if (s_acctSel > profiles) s_acctSel = profiles;
+    if ((b & XINPUT_GAMEPAD_DPAD_DOWN) && s_acctSel < profiles) s_acctSel++;
+    if ((b & XINPUT_GAMEPAD_DPAD_UP) && s_acctSel > 0) s_acctSel--;
+    if (b & XINPUT_GAMEPAD_A)
+    {
+        if (s_acctSel < profiles) AccountLinkLocal(s_acctSel);
+        else s_acctNew = 1;
+    }
+    return 0;
+}
+
+static void acct_card(float y, float h, int sel, const char *title, const char *sub)
+{
+    if (sel) UiRoundRect(286, y - 4, 708, h + 8, 20, 0xFFFFFFFF, 0xFFFFFFFF);
+    UiRoundRect(290, y, 700, h, 18, COL_PANEL2, COL_PANEL2);
+    UiText(UI_BOLD, 22, 400, y + h * 0.38f, COL_TEXT, title, UI_LEFT);
+    UiText(UI_REGULAR, 15, 400, y + h * 0.7f, COL_DIM, sub, UI_LEFT);
+}
+
+static void acct_why(const char *why, char *out, int size)
+{
+    const char *t = !strcmp(why, "net") ? "No se pudo conectar con LAIKA Online" : !strcmp(why, "busy") ? "Demasiados intentos: espera un rato" :
+                    !strcmp(why, "auth") ? "LAIKA 64 de esta consola no tiene una cuenta v\xC3\xA1lida" :
+                    !strcmp(why, "noprofile") ? "No hay una cuenta de LAIKA 64 en esta consola" : !strcmp(why, "banned") ? "Esa cuenta est\xC3\xA1 suspendida" :
+                    "No se pudo vincular";
+    strncpy(out, t, size - 1);
+    out[size - 1] = 0;
+}
+
+static void acct_draw(void)
+{
+    AccountInfo acc;
+    char tag[24], where[48], code[8], why[64], t[160];
+    int avatar = 0, left = 0, st, k;
+    const int profiles = AccountLocalCount() < 4 ? AccountLocalCount() : 4;
+    if (s_acctNew && !AccountBusy()) { s_acctNew = 0; AccountLinkCode(); }
+    AccountGet(&acc);
+    st = AccountLinkState(code, sizeof(code), &left, why, sizeof(why));
+    if (acc.linked)
+    {
+        // linked: the player, its numbers, unlink
+        static const char *const labels[3] = { "Tiempo jugado", "Juegos", "Posici\xC3\xB3n" };
+        char v[3][24];
+        LLAvatar(UI_WIDTH * 0.5f, 210, 64, acc.avatar, acc.name);
+        UiCircle(UI_WIDTH * 0.5f + 46, 256, 12, COL_BG);
+        UiCircle(UI_WIDTH * 0.5f + 46, 256, 9, COL_GREEN);
+        _snprintf(t, sizeof(t) - 1, L("Vinculado como %s"), acc.name);
+        t[sizeof(t) - 1] = 0;
+        UiText(UI_BOLD, 30, UI_WIDTH * 0.5f, 312, COL_TEXT, t, UI_CENTER);
+        UiText(UI_REGULAR, 16, UI_WIDTH * 0.5f, 344, COL_DIM, acc.country, UI_CENTER);
+        if (acc.minutes >= 0) _snprintf(v[0], sizeof(v[0]) - 1, L("%d h %d min"), acc.minutes / 60, acc.minutes % 60); else strcpy(v[0], "-");
+        if (acc.games >= 0) _snprintf(v[1], sizeof(v[1]) - 1, "%d", acc.games); else strcpy(v[1], "-");
+        if (acc.rank > 0) _snprintf(v[2], sizeof(v[2]) - 1, "#%d", acc.rank); else strcpy(v[2], "-");
+        for (k = 0; k < 3; k++)
+        {
+            const float x = 300 + k * 232;
+            v[k][sizeof(v[k]) - 1] = 0;
+            UiRoundRect(x, 384, 216, 84, 14, COL_PANEL2, COL_PANEL2);
+            UiText(UI_BOLD, 26, x + 20, 414, AccentColor(255), v[k], UI_LEFT);
+            UiText(UI_REGULAR, 14, x + 20, 446, COL_DIM, labels[k], UI_LEFT);
+        }
+        UiRoundRect(436, 496, 408, 56, 14, 0xFFFFFFFF, 0xFFFFFFFF);
+        UiRoundRect(440, 500, 400, 48, 12, s_acctUnlink ? D3DCOLOR_ARGB(255, 230, 90, 80) : COL_PANEL2, s_acctUnlink ? D3DCOLOR_ARGB(255, 230, 90, 80) : COL_PANEL2);
+        UiText(UI_BOLD, 17, UI_WIDTH * 0.5f, 524, COL_TEXT, s_acctUnlink ? "Pulsa A otra vez para desvincular" : "Desvincular", UI_CENTER);
+        UiText(UI_REGULAR, 13, UI_WIDTH * 0.5f, 584, COL_DIM, "Lo puedes quitar tambi\xC3\xA9n desde LAIKA 64: Online > Perfil > LAIKA Launch", UI_CENTER);
+        DrawFooter("A:Desvincular|Y:Actualizar|X:Perfiles de LAIKA 64|B:Volver", NULL);
+        return;
+    }
+    if (st == ACC_WAITING || st == ACC_ASKING || s_acctNew)
+    {
+        // the code, big; it waits by itself
+        UiText(UI_BOLD, 26, UI_WIDTH * 0.5f, 160, COL_TEXT, "Escribe este c\xC3\xB3" "digo en LAIKA 64", UI_CENTER);
+        for (k = 0; k < 6; k++)
+        {
+            const float x = 330 + k * 104 + (k >= 3 ? 30 : 0);
+            char d[2] = { st == ACC_WAITING && code[k] ? code[k] : '-', 0 };
+            UiRoundRect(x, 210, 90, 120, 16, COL_PANEL2, COL_PANEL2);
+            UiText(UI_BOLD, 64, x + 45, 270, COL_TEXT, d, UI_CENTER);
+        }
+        UiText(UI_BOLD, 18, UI_WIDTH * 0.5f, 392, AccentColor(255), "LAIKA 64  " UI_CH_RCHEVRON "  Online  " UI_CH_RCHEVRON "  Perfil  " UI_CH_RCHEVRON "  LAIKA Launch", UI_CENTER);
+        for (k = 0; k < 3; k++)
+            UiCircle(UI_WIDTH * 0.5f - 26 + k * 26, 452, 6, (int)(GetTickCount() / 400 % 3) == k ? AccentColor(255) : D3DCOLOR_ARGB(255, 70, 78, 100));
+        if (st == ACC_WAITING)
+        {
+            if (left < 0) left = 0;
+            _snprintf(t, sizeof(t) - 1, L("Esperando confirmaci\xC3\xB3n" UI_CH_ELLIPSIS "  caduca en %d:%02d"), left / 60, left % 60);
+        }
+        else _snprintf(t, sizeof(t) - 1, "Pidiendo un c\xC3\xB3" "digo" UI_CH_ELLIPSIS);
+        t[sizeof(t) - 1] = 0;
+        UiText(UI_REGULAR, 15, UI_WIDTH * 0.5f, 490, COL_DIM, t, UI_CENTER);
+        UiText(UI_REGULAR, 13, UI_WIDTH * 0.5f, 560, COL_DIM, "Puedes cerrar LAIKA Launch, abrir LAIKA 64 en esta consola y volver: el c\xC3\xB3" "digo sigue valiendo.", UI_CENTER);
+        DrawFooter("Y:C\xC3\xB3" "digo nuevo|B:Atrás", NULL);
+        return;
+    }
+    // not linked: one of this console's LAIKA 64 profiles in one press (each copy of LAIKA 64 has its own), or a code
+    UiText(UI_REGULAR, 34, UI_WIDTH * 0.5f, 140, COL_TEXT, "Tu cuenta de LAIKA 64", UI_CENTER);
+    if (st == ACC_FAILED || st == ACC_EXPIRED)
+    {
+        if (st == ACC_EXPIRED) strcpy(t, "El c\xC3\xB3" "digo caduc\xC3\xB3: pide uno nuevo");
+        else acct_why(why, t, sizeof(t));
+        UiText(UI_BOLD, 16, UI_WIDTH * 0.5f, 180, D3DCOLOR_ARGB(255, 230, 90, 80), t, UI_CENTER);
+    }
+    else UiText(UI_REGULAR, 16, UI_WIDTH * 0.5f, 180, COL_DIM, profiles > 1 ? "Elige con qu\xC3\xA9 cuenta vincular LAIKA Launch." :
+                "Con ella LAIKA Launch muestra tu perfil y tus n\xC3\xBAmeros de LAIKA Online.", UI_CENTER);
+    if (s_acctSel > profiles) s_acctSel = profiles;
+    for (k = 0; k <= profiles; k++)
+    {
+        const float h = profiles > 2 ? 76.0f : 96.0f, y = 220 + k * (h + 10);
+        if (k < profiles && AccountLocalAt(k, tag, sizeof(tag), &avatar, where, sizeof(where)))
+        {
+            _snprintf(t, sizeof(t) - 1, L("LAIKA 64 en %s"), where);
+            t[sizeof(t) - 1] = 0;
+            acct_card(y, h, s_acctSel == k, tag, t);
+            LLAvatar(346, y + h * 0.5f, h * 0.36f, avatar, tag);
+        }
+        else if (k == profiles)
+        {
+            acct_card(y, h, s_acctSel == k, "Vincular con un c\xC3\xB3" "digo", "Si tu cuenta est\xC3\xA1 en LAIKA 64 de otra consola");
+            UiText(UI_BOLD, 40, 346, y + h * 0.5f, AccentColor(255), "#", UI_CENTER);
+        }
+    }
+    DrawFooter("A:Vincular|X:Perfiles de LAIKA 64|B:Volver", NULL);
+}
+
+void OnlineOpenAccount(int profiles)
+{
+    s_acctOpen = 1;
+    s_acctUnlink = 0;
+    if (profiles) prof_open();
+}
+
+int OnlineScreenInput(WORD b)
+{
+    if (s_profOpen) return prof_input(b);
+    if (s_acctOpen) return acct_input(b);
+    if (b & XINPUT_GAMEPAD_X) { s_acctOpen = 1; s_acctUnlink = 0; return 0; }
     OnlineGet(&s_on);
     if (b & XINPUT_GAMEPAD_DPAD_DOWN) { if (s_onSel + 1 < s_on.users) s_onSel++; }
     if (b & XINPUT_GAMEPAD_DPAD_UP) { if (s_onSel > 0) s_onSel--; }
     if (b & XINPUT_GAMEPAD_Y) { OnlineRefresh(); Toast("Actualizando" UI_CH_ELLIPSIS); }
     if (b & XINPUT_GAMEPAD_A)
         if (!LaunchLaika64()) Toast("LAIKA 64 no est\xC3\xA1 en la biblioteca");
+    return 0;
 }
 
 void OnlineScreenDraw(void)
@@ -40,17 +659,22 @@ void OnlineScreenDraw(void)
     char text[160];
     int i, first;
     float y;
+    if (s_profOpen) { prof_draw(); return; }
+    if (s_acctOpen) { acct_draw(); return; }
     OnlineGet(&s_on);
     UiText(UI_BOLD, 26, 48, 104, COL_TEXT, "LAIKA Online", UI_LEFT);
     if (s_on.ok)
     {
-        _snprintf(text, sizeof(text) - 1, "%d en l\xC3\xAD" "nea  " UI_CH_MIDDOT "  %d salas  " UI_CH_MIDDOT "  %d partidas", s_on.online, s_on.roomCount, s_on.gameCount);
+        _snprintf(text, sizeof(text) - 1, L("%d en l\xC3\xAD" "nea  " UI_CH_MIDDOT "  %d salas  " UI_CH_MIDDOT "  %d partidas"), s_on.online, s_on.roomCount, s_on.gameCount);
         text[sizeof(text) - 1] = 0;
         UiCircle(262, 104, 5, COL_GREEN);
         UiText(UI_REGULAR, 15, 276, 104, COL_DIM, text, UI_LEFT);
-        _snprintf(text, sizeof(text) - 1, "actualizado hace %d s", (int)((GetTickCount() - s_on.at) / 1000));
+        AccountInfo acc;
+        AccountGet(&acc);
+        if (acc.linked) _snprintf(text, sizeof(text) - 1, L("Cuenta: %s"), acc.name);
+        else _snprintf(text, sizeof(text) - 1, "X para vincular tu cuenta");
         text[sizeof(text) - 1] = 0;
-        UiText(UI_REGULAR, 13, UI_WIDTH - 48, 104, COL_DIM, text, UI_RIGHT);
+        UiText(UI_BOLD, 14, UI_WIDTH - 48, 104, acc.linked ? COL_TEXT : AccentColor(255), text, UI_RIGHT);
     }
     else UiText(UI_REGULAR, 15, 262, 104, COL_DIM, "Conectando con LAIKA" UI_CH_ELLIPSIS, UI_LEFT);
 
@@ -116,7 +740,7 @@ void OnlineScreenDraw(void)
     UiCircle(698, 574, 10, COL_GREEN);
     UiText(UI_BOLD, 12, 698, 574, D3DCOLOR_ARGB(255, 255, 255, 255), "A", UI_CENTER);
     UiText(UI_BOLD, 15, 720, 574, COL_TEXT, "Abrir LAIKA 64 y unirme", UI_LEFT);
-    DrawFooter("A:Abrir LAIKA 64|Y:Actualizar|B:Atr\xC3\xA1s", "Se actualiza cada 30 s");
+    DrawFooter("A:Abrir LAIKA 64|X:Mi cuenta|Y:Actualizar|B:Atr\xC3\xA1s", "Se actualiza cada 30 s");
 }
 
 // ---- Files ----
@@ -233,6 +857,17 @@ int FilesScreenInput(WORD b)
         return 0;
     }
     if (b & (XINPUT_GAMEPAD_LEFT_SHOULDER | XINPUT_GAMEPAD_RIGHT_SHOULDER | XINPUT_GAMEPAD_DPAD_LEFT | XINPUT_GAMEPAD_DPAD_RIGHT)) s_active = !s_active;
+    {
+        // LT the left panel, RT the right one (each press once)
+        static int held;
+        XINPUT_STATE st;
+        int now = 0;
+        if (XInputGetState(0, &st) == ERROR_SUCCESS) now = (st.Gamepad.bLeftTrigger > 128 ? 1 : 0) | (st.Gamepad.bRightTrigger > 128 ? 2 : 0);
+        if ((now & 1) && !(held & 1)) s_active = 0;
+        if ((now & 2) && !(held & 2)) s_active = 1;
+        held = now;
+        p = &s_pane[s_active];
+    }
     if (b & XINPUT_GAMEPAD_DPAD_DOWN) { if (p->sel + 1 < (int)p->items.size()) p->sel++; }
     if (b & XINPUT_GAMEPAD_DPAD_UP) { if (p->sel > 0) p->sel--; }
     if (b & XINPUT_GAMEPAD_A)
@@ -273,7 +908,7 @@ void FilesScreenDraw(void)
     UiText(UI_BOLD, 26, 48, 104, COL_TEXT, "Archivos", UI_LEFT);
     if (FtpAddress()[0])
     {
-        _snprintf(text, sizeof(text) - 1, "FTP activo  ftp://%s  " UI_CH_MIDDOT "  xbox / xbox", FtpAddress());
+        _snprintf(text, sizeof(text) - 1, L("FTP activo  ftp://%s  " UI_CH_MIDDOT "  xbox / xbox"), FtpAddress());
         text[sizeof(text) - 1] = 0;
     }
     else strcpy(text, "FTP sin red");
@@ -296,7 +931,7 @@ void FilesScreenDraw(void)
         {
             char fr[32];
             FormatSize(p->freeBytes, fr, sizeof(fr));
-            _snprintf(text, sizeof(text) - 1, "%s libres", fr);
+            _snprintf(text, sizeof(text) - 1, L("%s libres"), fr);
             text[sizeof(text) - 1] = 0;
             UiText(UI_REGULAR, 12, x0 + 568, 154, COL_DIM, text, UI_RIGHT);
         }
@@ -332,16 +967,16 @@ void FilesScreenDraw(void)
         float f = js.total ? (float)((double)js.done / js.total) : 0.0f;
         UiRoundRect(48, 620, UI_WIDTH - 96, 8, 4, D3DCOLOR_ARGB(255, 45, 50, 66), D3DCOLOR_ARGB(255, 45, 50, 66));
         UiRoundRect(48, 620, (UI_WIDTH - 96) * f, 8, 4, AccentColor(255), AccentColor(255));
-        _snprintf(text, sizeof(text) - 1, "%s %s  " UI_CH_MIDDOT "  %d %%", js.op == JOB_DELETE ? "Borrando" : js.op == JOB_MOVE ? "Moviendo" : "Copiando",
+        _snprintf(text, sizeof(text) - 1, "%s %s  " UI_CH_MIDDOT "  %d %%", js.op == JOB_DELETE ? L("Borrando") : js.op == JOB_MOVE ? L("Moviendo") : L("Copiando"),
                   js.current, (int)(f * 100));
         text[sizeof(text) - 1] = 0;
     }
     else if (marked_count(&s_pane[s_active]))
     {
-        _snprintf(text, sizeof(text) - 1, "%d marcados", marked_count(&s_pane[s_active]));
+        _snprintf(text, sizeof(text) - 1, L("%d marcados"), marked_count(&s_pane[s_active]));
         text[sizeof(text) - 1] = 0;
     }
-    DrawFooter("A:Abrir|X:Acciones|Y:Marcar|LB/RB:Panel|B:Atr\xC3\xA1s", text);
+    DrawFooter("A:Abrir|X:Acciones|Y:Marcar|LT/RT:Panel|B:Atr\xC3\xA1s", text);
 
     if (s_pop == POP_ACTIONS)
     {
@@ -358,8 +993,8 @@ void FilesScreenDraw(void)
         int n = marked_count(&s_pane[s_active]);
         UiRect(0, 0, UI_WIDTH, UI_HEIGHT, D3DCOLOR_ARGB(150, 4, 5, 10));
         UiPanel(390, 260, 500, 170, 16);
-        if (n) _snprintf(text, sizeof(text) - 1, "\xC2\xBF" "Borrar %d elementos?", n);
-        else _snprintf(text, sizeof(text) - 1, "\xC2\xBF" "Borrar %s?", s_pane[s_active].items.empty() ? "" : s_pane[s_active].items[s_pane[s_active].sel].name.c_str());
+        if (n) _snprintf(text, sizeof(text) - 1, L("\xC2\xBF" "Borrar %d elementos?"), n);
+        else _snprintf(text, sizeof(text) - 1, L("\xC2\xBF" "Borrar %s?"), s_pane[s_active].items.empty() ? "" : s_pane[s_active].items[s_pane[s_active].sel].name.c_str());
         text[sizeof(text) - 1] = 0;
         UiTextFit(UI_BOLD, 20, 440, text, text, sizeof(text));
         UiText(UI_BOLD, 20, 640, 310, COL_TEXT, text, UI_CENTER);
@@ -377,11 +1012,12 @@ static const char *const s_rowNames[ROW_COUNT] = {
     "Fondo animado", "Color 1", "Color 2", "Color 3", "Velocidad del fondo",
     "M\xC3\xBAsica", "Pista", "Volumen de la m\xC3\xBAsica", "Siguiente pista",
     "Sonidos del men\xC3\xBA", "Estilo de sonidos", "Volumen de los sonidos",
-    "Resoluci\xC3\xB3n de la interfaz", "Tama\xC3\xB1o de la interfaz", "Estilo de Ajustes",
+    "Resoluci\xC3\xB3n de la interfaz", "Tama\xC3\xB1o de la interfaz", "Estilo del men\xC3\xBA START",
     "Ancho de bordes", "Color de acento", "Opacidad de bordes", "Opacidad de paneles", "Color de paneles", "Esquinas", "Fuente",
     "Jugadores en l\xC3\xAD" "nea arriba", "Clima junto al reloj", "Temperaturas", "Aviso de temperatura", "Unidad de temperatura", "Salvapantallas",
     "Avisar de salas nuevas", "Avisar de partidas", "Avisar de jugadores conectados",
     "Estilo del inicio", "Servidor FTP", "Usuario del FTP", "Contrase\xC3\xB1" "a del FTP", "Puerto del FTP",
+    "Idioma", "Orden",
 };
 // Each row's LAIKA 64 icon (ll_icons.h).
 static const unsigned char s_rowIcons[ROW_COUNT] = {
@@ -395,6 +1031,7 @@ static const unsigned char s_rowIcons[ROW_COUNT] = {
     UI_ICON_POWER, UI_ICON_SLIDERS, UI_ICON_CLOCK,
     UI_ICON_FRIENDS, UI_ICON_PLAY, UI_ICON_PERSON,
     UI_ICON_LAYOUT, UI_ICON_SAVE, UI_ICON_PERSON, UI_ICON_EYE, UI_ICON_GLOBE,
+    UI_ICON_GLOBE, UI_ICON_LIST,
 };
 // What each row does: the box under the rows (as LAIKA 64's settings).
 static const char *const s_rowHelp[ROW_COUNT] = {
@@ -444,11 +1081,13 @@ static const char *const s_rowHelp[ROW_COUNT] = {
     "Avisar cuando alguien crea una sala en LAIKA 64 Online.",   // ROW_NROOMS
     "Avisar cuando empieza una partida online en LAIKA 64.",   // ROW_NGAMES
     "Avisar cuando un jugador se conecta a LAIKA 64 Online.",   // ROW_NPLAYERS
-    "C\xC3\xB3mo se ve la pantalla al abrir LAUNCH: Saludo, Reloj, Lista o Canales. Tambi\xC3\xA9n se cambia con BACK en el inicio.",   // ROW_HOMESTYLE
+    "C\xC3\xB3mo se ve la pantalla al abrir LAUNCH: Saludo, Reloj, Lista, Canales o Mosaico. Tambi\xC3\xA9n se cambia con BACK en el inicio.",   // ROW_HOMESTYLE
     "El servidor FTP de LAUNCH, para copiar juegos y archivos desde el PC (FileZilla, el explorador de Windows).",   // ROW_FTP
     "El usuario que pide el FTP. A para escribirlo.",   // ROW_FTPUSER
     "La contrase\xC3\xB1" "a que pide el FTP (puede quedar vac\xC3\xAD" "a). A para escribirla.",   // ROW_FTPPASS
     "El puerto del FTP: el 21 es el de siempre. Izquierda y derecha pasan por los habituales; A para escribir otro.",   // ROW_FTPPORT
+    "El idioma de LAUNCH. Autom\xC3\xA1tico usa el de la consola.",   // ROW_LANG
+    "En qu\xC3\xA9 orden suenan las pistas: en orden, aleatoria o repitiendo siempre la misma.",   // ROW_MUSICORDER
 };
 static int step(int v, int dir, int lo, int hi) { v += dir; return v < lo ? hi : v > hi ? lo : v; }
 static int clamp_step(int v, int dir, int lo, int hi) { v += dir; return v < lo ? lo : v > hi ? hi : v; }
@@ -461,7 +1100,7 @@ static void track_step(int dir)
         if (!_stricmp(xb_audio_music_track(i), g_settings.musicTrack)) cur = i;
     cur = cur < 0 ? 0 : (cur + dir + n) % n;
     strncpy(g_settings.musicTrack, xb_audio_music_track(cur), sizeof(g_settings.musicTrack) - 1);
-    g_settings.musicMode = XB_MUSIC_TRACK;
+    g_settings.musicMode = g_settings.musicOrder = XB_MUSIC_TRACK;
 }
 
 // ---- The keyboard of the FTP's rows (the console's own, it runs while the screen goes on) ----
@@ -542,7 +1181,16 @@ static void row_change(int row, int dir)
     case ROW_FX: s->bgEffect = FxStep(s->bgEffect, dir); break;
     case ROW_FXC1: case ROW_FXC2: case ROW_FXC3: s->fxColor[row - ROW_FXC1] = step(s->fxColor[row - ROW_FXC1], dir, 0, pal); break;
     case ROW_FXSPEED: s->fxSpeed = clamp_step(s->fxSpeed, dir * 25, 25, 300); break;
-    case ROW_MUSIC: s->musicMode = step(s->musicMode, dir, 0, XB_MUSIC_OFF); break;
+    case ROW_MUSIC: s->musicMode = s->musicMode == XB_MUSIC_OFF ? s->musicOrder : XB_MUSIC_OFF; break;
+    case ROW_MUSICORDER:
+        s->musicOrder = step(s->musicOrder, dir, 0, XB_MUSIC_TRACK);
+        if (s->musicOrder == XB_MUSIC_TRACK && !s->musicTrack[0] && xb_audio_music_now()[0])
+        {
+            strncpy(s->musicTrack, xb_audio_music_now(), sizeof(s->musicTrack) - 1);
+            s->musicTrack[sizeof(s->musicTrack) - 1] = 0;
+        }
+        s->musicMode = s->musicOrder;   // (changing the order turns it on)
+        break;
     case ROW_TRACK: track_step(dir); break;
     case ROW_MUSICVOL: s->musicVolume = clamp_step(s->musicVolume, dir * 10, 0, 100); break;
     case ROW_SKIP: if (xb_audio_music_skip(dir) != 0) Toast("No hay m\xC3\xBAsica sonando"); break;
@@ -579,6 +1227,11 @@ static void row_change(int row, int dir)
     case ROW_NGAMES: s->noticeGames = !s->noticeGames; break;
     case ROW_NPLAYERS: s->noticePlayers = !s->noticePlayers; break;
     case ROW_HOMESTYLE: s->homeStyle = step(s->homeStyle, dir, 0, HOME_COUNT - 1); break;
+    case ROW_LANG:
+        // automatic (the console's), then each language; shown at once
+        s->lang = s->lang + dir < -1 ? LANG_COUNT - 1 : s->lang + dir >= LANG_COUNT ? -1 : s->lang + dir;
+        LangSet(s->lang >= 0 ? s->lang : LangFromConsole());
+        break;
     case ROW_FTP: s->ftpOn = !s->ftpOn; break;
     case ROW_FTPUSER: case ROW_FTPPASS: ftp_keyboard_open(row); return;
     case ROW_FTPPORT:
@@ -597,7 +1250,7 @@ static void row_change(int row, int dir)
 
 static void row_value(int row, char *out, int size, int *swatch)
 {
-    static const char *const music[] = { "En orden", "Aleatoria", "Una pista", "Apagada" };
+    static const char *const music[] = { "En orden", "Aleatoria", "Repetir una pista", "Apagada" };
     static const char *const styles[] = { "Cristal", "Suave", "Retro", "Digital" };
     static const char *const rounds[] = { "Rectas", "Suaves", "Redondas", "Muy redondas" };
     const Settings *s = &g_settings;
@@ -606,7 +1259,7 @@ static void row_value(int row, char *out, int size, int *swatch)
     switch (row)
     {
     case ROW_REGION:
-        if (s->coverRegion == REGION_AUTO) _snprintf(out, size - 1, "Autom\xC3\xA1tica (%s)", SsRegionName(SsConsoleRegion()));
+        if (s->coverRegion == REGION_AUTO) _snprintf(out, size - 1, L("Autom\xC3\xA1tica (%s)"), SsRegionName(SsConsoleRegion()));
         else _snprintf(out, size - 1, "%s", SsRegionName(s->coverRegion));
         break;
     case ROW_NAMELANG:
@@ -622,75 +1275,80 @@ static void row_value(int row, char *out, int size, int *swatch)
         _snprintf(out, size - 1, "%s", srcs[s->nameSource]);
         break;
     }
-    case ROW_FALLBACK: _snprintf(out, size - 1, "%s", s->regionFallback ? "Usar XboxUnity" : "Usar otra regi\xC3\xB3n"); break;
-    case ROW_TRANSDESC: _snprintf(out, size - 1, "%s", s->descTranslate ? "S\xC3\xAD (si hay en tu idioma)" : "No (en ingl\xC3\xA9s)"); break;
-    case ROW_DISC: _snprintf(out, size - 1, "%s", s->discAction == DISC_PLAY ? "Jugar directo" : s->discAction == DISC_NOTHING ? "Nada" : "Preguntar"); break;
+    case ROW_FALLBACK: _snprintf(out, size - 1, "%s", s->regionFallback ? L("Usar XboxUnity") : L("Usar otra regi\xC3\xB3n")); break;
+    case ROW_TRANSDESC: _snprintf(out, size - 1, "%s", s->descTranslate ? L("S\xC3\xAD (si hay en tu idioma)") : L("No (en ingl\xC3\xA9s)")); break;
+    case ROW_DISC: _snprintf(out, size - 1, "%s", s->discAction == DISC_PLAY ? L("Jugar directo") : s->discAction == DISC_NOTHING ? L("Nada") : L("Preguntar")); break;
     case ROW_GAMEBG:
     {
         static const char *const bgs[GAMEBG_COUNT] = { "No (fondo animado)", "Fanart si hay", "Portada difuminada" };
         _snprintf(out, size - 1, "%s", bgs[s->gameBg]);
         break;
     }
-    case ROW_EXTRAS: _snprintf(out, size - 1, "%s", s->extras ? "S\xC3\xAD" : "No"); break;
+    case ROW_EXTRAS: _snprintf(out, size - 1, "%s", s->extras ? L("S\xC3\xAD") : L("No")); break;
     case ROW_BGDIM: _snprintf(out, size - 1, "%d %%", s->bgDim); break;
-    case ROW_BGBLUR: _snprintf(out, size - 1, "%s", s->bgBlur == 0 ? "No" : s->bgBlur == 1 ? "Suave" : "Fuerte"); break;
-    case ROW_KENBURNS: _snprintf(out, size - 1, "%s", s->kenBurns ? "S\xC3\xAD" : "No"); break;
+    case ROW_BGBLUR: _snprintf(out, size - 1, "%s", s->bgBlur == 0 ? L("No") : s->bgBlur == 1 ? L("Suave") : L("Fuerte")); break;
+    case ROW_KENBURNS: _snprintf(out, size - 1, "%s", s->kenBurns ? L("S\xC3\xAD") : L("No")); break;
     case ROW_BGCYCLE:
-        if (s->bgCycle) _snprintf(out, size - 1, "%d s (fanart y capturas)", s->bgCycle);
+        if (s->bgCycle) _snprintf(out, size - 1, L("%d s (fanart y capturas)"), s->bgCycle);
         else _snprintf(out, size - 1, "No cambiar");
         break;
-    case ROW_FXOVER: _snprintf(out, size - 1, "%s", s->fxOver == 0 ? "No" : s->fxOver == 1 ? "S\xC3\xAD, suave" : "S\xC3\xAD"); break;
-    case ROW_BGTRANS: _snprintf(out, size - 1, "%s", s->bgTransition == 0 ? "Fundido" : s->bgTransition == 1 ? "Fundido r\xC3\xA1pido" : "Corte"); break;
-    case ROW_BGFALLBACK: _snprintf(out, size - 1, "%s", s->bgFallback ? "Portada difuminada" : "Fondo animado"); break;
+    case ROW_FXOVER: _snprintf(out, size - 1, "%s", s->fxOver == 0 ? L("No") : s->fxOver == 1 ? L("S\xC3\xAD, suave") : L("S\xC3\xAD")); break;
+    case ROW_BGTRANS: _snprintf(out, size - 1, "%s", s->bgTransition == 0 ? L("Fundido") : s->bgTransition == 1 ? L("Fundido r\xC3\xA1pido") : L("Corte")); break;
+    case ROW_BGFALLBACK: _snprintf(out, size - 1, "%s", s->bgFallback ? L("Portada difuminada") : L("Fondo animado")); break;
     case ROW_FX: _snprintf(out, size - 1, "%s", FxName(s->bgEffect)); break;
     case ROW_FXC1: case ROW_FXC2: case ROW_FXC3:
         if (s->fxColor[row - ROW_FXC1]) *swatch = s->fxColor[row - ROW_FXC1];
-        else _snprintf(out, size - 1, "%s", row == ROW_FXC1 ? "Los suyos" : "Ninguno");
+        else _snprintf(out, size - 1, "%s", row == ROW_FXC1 ? L("Los suyos") : L("Ninguno"));
         break;
     case ROW_FXSPEED: _snprintf(out, size - 1, "%d %%", s->fxSpeed); break;
-    case ROW_MUSIC: _snprintf(out, size - 1, "%s", music[s->musicMode]); break;
+    case ROW_MUSIC: _snprintf(out, size - 1, "%s", s->musicMode != XB_MUSIC_OFF ? L("S\xC3\xAD") : L("No")); break;
+    case ROW_MUSICORDER: _snprintf(out, size - 1, "%s", L(music[s->musicOrder])); break;
     case ROW_TRACK:
         _snprintf(out, size - 1, "%s", s->musicMode == XB_MUSIC_TRACK && s->musicTrack[0] ? s->musicTrack : xb_audio_music_now()[0] ? xb_audio_music_now() : "-");
         break;
     case ROW_MUSICVOL: _snprintf(out, size - 1, "%d %%", s->musicVolume); break;
     case ROW_SKIP: _snprintf(out, size - 1, "%s", UI_CH_LCHEVRON " " UI_CH_RCHEVRON); break;
-    case ROW_SFX: _snprintf(out, size - 1, "%s", s->sfxOn ? "S\xC3\xAD" : "No"); break;
-    case ROW_SFXSTYLE: _snprintf(out, size - 1, "%s", styles[s->sfxStyle]); break;
+    case ROW_SFX: _snprintf(out, size - 1, "%s", s->sfxOn ? L("S\xC3\xAD") : L("No")); break;
+    case ROW_SFXSTYLE: _snprintf(out, size - 1, "%s", L(styles[s->sfxStyle])); break;
     case ROW_SFXVOL: _snprintf(out, size - 1, "%d %%", s->sfxVolume); break;
     case ROW_UIRES:
     {
         static const char *const res[UIRES_COUNT] = { "480p (TV antigua)", "720p (normal)", "1080p (n\xC3\xADtida)" };
-        _snprintf(out, size - 1, "%s", res[s->uiRes]);
+        _snprintf(out, size - 1, "%s", L(res[s->uiRes]));
         break;
     }
     case ROW_UIZOOM: _snprintf(out, size - 1, "%d %%", s->uiZoom); break;
-    case ROW_MENUSTYLE: _snprintf(out, size - 1, "%s", s->menuStyle == MENUSTYLE_ROW ? "Fila con explicaci\xC3\xB3n" : "Mosaico grande"); break;
-    case ROW_BWIDTH: if (s->borderWidth) _snprintf(out, size - 1, "%d px", s->borderWidth); else _snprintf(out, size - 1, "Sin borde"); break;
+    case ROW_MENUSTYLE: _snprintf(out, size - 1, "%s", s->menuStyle == MENUSTYLE_ROW ? L("Fila con explicaci\xC3\xB3n") : L("Mosaico grande")); break;
+    case ROW_BWIDTH: if (s->borderWidth) _snprintf(out, size - 1, L("%d px"), s->borderWidth); else _snprintf(out, size - 1, "Sin borde"); break;
     case ROW_BCOLOR: if (s->borderColor) *swatch = s->borderColor; else _snprintf(out, size - 1, "Azul LAIKA"); break;
     case ROW_BOPACITY: _snprintf(out, size - 1, "%d %%", s->borderOpacity); break;
     case ROW_POPACITY: _snprintf(out, size - 1, "%d %%", s->panelOpacity); break;
     case ROW_PCOLOR: if (s->panelColor) *swatch = s->panelColor; else _snprintf(out, size - 1, "El de la interfaz"); break;
     case ROW_PROUND: _snprintf(out, size - 1, "%s", rounds[s->panelRound]); break;
     case ROW_FONT: _snprintf(out, size - 1, "%s", UiFontName(s->font)); break;
-    case ROW_BAND: _snprintf(out, size - 1, "%s", s->onlineBand ? "S\xC3\xAD" : "No"); break;
-    case ROW_WEATHER: _snprintf(out, size - 1, "%s", s->weatherChip ? "S\xC3\xAD" : "No"); break;
-    case ROW_TEMPS: _snprintf(out, size - 1, "%s", s->temps == TEMPS_OFF ? "Apagadas" : s->temps == TEMPS_CPU_GPU ? "CPU y GPU" : "CPU, GPU y RAM"); break;
+    case ROW_BAND: _snprintf(out, size - 1, "%s", s->onlineBand ? L("S\xC3\xAD") : L("No")); break;
+    case ROW_WEATHER: _snprintf(out, size - 1, "%s", s->weatherChip ? L("S\xC3\xAD") : L("No")); break;
+    case ROW_TEMPS: _snprintf(out, size - 1, "%s", s->temps == TEMPS_OFF ? L("Apagadas") : s->temps == TEMPS_CPU_GPU ? L("CPU y GPU") : L("CPU, GPU y RAM")); break;
     case ROW_TEMPWARN:
-        if (s->tempUnit) _snprintf(out, size - 1, "%d grados F", s->tempWarn * 9 / 5 + 32);
-        else _snprintf(out, size - 1, "%d grados C", s->tempWarn);
+        if (s->tempUnit) _snprintf(out, size - 1, L("%d grados F"), s->tempWarn * 9 / 5 + 32);
+        else _snprintf(out, size - 1, L("%d grados C"), s->tempWarn);
         break;
-    case ROW_TEMPUNIT: _snprintf(out, size - 1, "%s", s->tempUnit ? "Fahrenheit (F)" : "Celsius (C)"); break;
-    case ROW_SAVER: if (s->saverMinutes) _snprintf(out, size - 1, "A los %d min", s->saverMinutes); else _snprintf(out, size - 1, "Nunca"); break;
-    case ROW_NROOMS: _snprintf(out, size - 1, "%s", s->noticeRooms ? "S\xC3\xAD" : "No"); break;
-    case ROW_NGAMES: _snprintf(out, size - 1, "%s", s->noticeGames ? "S\xC3\xAD" : "No"); break;
-    case ROW_NPLAYERS: _snprintf(out, size - 1, "%s", s->noticePlayers ? "S\xC3\xAD" : "No"); break;
+    case ROW_TEMPUNIT: _snprintf(out, size - 1, "%s", s->tempUnit ? L("Fahrenheit (F)") : L("Celsius (C)")); break;
+    case ROW_SAVER: if (s->saverMinutes) _snprintf(out, size - 1, L("A los %d min"), s->saverMinutes); else _snprintf(out, size - 1, "Nunca"); break;
+    case ROW_NROOMS: _snprintf(out, size - 1, "%s", s->noticeRooms ? L("S\xC3\xAD") : L("No")); break;
+    case ROW_NGAMES: _snprintf(out, size - 1, "%s", s->noticeGames ? L("S\xC3\xAD") : L("No")); break;
+    case ROW_NPLAYERS: _snprintf(out, size - 1, "%s", s->noticePlayers ? L("S\xC3\xAD") : L("No")); break;
+    case ROW_LANG:
+        if (s->lang >= 0) _snprintf(out, size - 1, "%s", LangName(s->lang));
+        else _snprintf(out, size - 1, L("Autom\xC3\xA1tico (%s)"), LangName(LangFromConsole()));
+        break;
     case ROW_HOMESTYLE:
     {
-        static const char *const st[HOME_COUNT] = { "Saludo", "Reloj", "Lista", "Canales" };
-        _snprintf(out, size - 1, "%s", st[s->homeStyle]);
+        static const char *const st[HOME_COUNT] = { "Saludo", "Reloj", "Lista", "Canales", "Mosaico" };
+        _snprintf(out, size - 1, "%s", L(st[s->homeStyle]));
         break;
     }
-    case ROW_FTP: _snprintf(out, size - 1, "%s", s->ftpOn ? "Encendido" : "Apagado"); break;
+    case ROW_FTP: _snprintf(out, size - 1, "%s", s->ftpOn ? L("Encendido") : L("Apagado")); break;
     case ROW_FTPUSER: _snprintf(out, size - 1, "%s", s->ftpUser); break;
     case ROW_FTPPASS:
     {
@@ -717,6 +1375,41 @@ int SettingsGroupRows(int group, int *first)
     if (group < 0 || group >= SETGROUP_COUNT) { *first = 0; return 0; }
     *first = s_groups[group][0];
     return s_groups[group][1] - s_groups[group][0] + 1;
+}
+
+int SettingsRowSwitch(int row)
+{
+    const Settings *s = &g_settings;
+    switch (row)
+    {
+    case ROW_MUSIC: return s->musicMode != XB_MUSIC_OFF;
+    case ROW_SFX: return s->sfxOn;
+    case ROW_EXTRAS: return s->extras;
+    case ROW_KENBURNS: return s->kenBurns;
+    case ROW_BAND: return s->onlineBand;
+    case ROW_WEATHER: return s->weatherChip;
+    case ROW_NROOMS: return s->noticeRooms;
+    case ROW_NGAMES: return s->noticeGames;
+    case ROW_NPLAYERS: return s->noticePlayers;
+    case ROW_FTP: return s->ftpOn;
+    }
+    return -1;
+}
+
+int SettingsRowBar(int row, float *level)
+{
+    const Settings *s = &g_settings;
+    switch (row)
+    {
+    case ROW_BGDIM: *level = s->bgDim / 90.0f; return 1;
+    case ROW_FXSPEED: *level = s->fxSpeed / 300.0f; return 1;
+    case ROW_MUSICVOL: *level = s->musicVolume / 100.0f; return 1;
+    case ROW_SFXVOL: *level = s->sfxVolume / 100.0f; return 1;
+    case ROW_BOPACITY: *level = s->borderOpacity / 100.0f; return 1;
+    case ROW_POPACITY: *level = s->panelOpacity / 100.0f; return 1;
+    }
+    *level = 0;
+    return 0;
 }
 
 const char *SettingsRowName(int row) { return row >= 0 && row < ROW_COUNT ? s_rowNames[row] : ""; }

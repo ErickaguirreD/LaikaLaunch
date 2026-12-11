@@ -4,6 +4,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <math.h>
 #include <algorithm>
 #include <string>
 #include <vector>
@@ -11,6 +12,7 @@
 #include "../../core/common/h64_log.h"
 #include "../../core/common/h64_version.h"
 #include "ll_common.h"
+#include "ll_lang.h"
 #include "ll_disc.h"
 #include "ll_files.h"
 #include "ll_ftp.h"
@@ -21,7 +23,11 @@
 #include "ll_avatars.h"
 #include "ll_community_data.h"
 #include "ll_update.h"
+#include "ll_backup.h"
+#include "ll_parental.h"
+#include "ll_account.h"
 #include "xb_net.h"
+#include "xb_audio.h"
 
 #define COL_YELLOW D3DCOLOR_ARGB(255, 251, 192, 45)
 #define COL_RED    D3DCOLOR_ARGB(255, 230, 90, 80)
@@ -160,20 +166,20 @@ void TuScreenDraw(void)
     DrawGameCover(&s_tuGame, 124, 148, 200, 280);
     UiTextFit(UI_BOLD, 22, 300, s_tuGame.name, fit, sizeof(fit));
     UiText(UI_BOLD, 22, 76, 452, COL_TEXT, fit, UI_LEFT);
-    if (s_tuShown.mediaId) _snprintf(text, sizeof(text) - 1, "Title ID %08X  " UI_CH_MIDDOT "  Media ID %08X", s_tuGame.titleId, s_tuShown.mediaId);
-    else _snprintf(text, sizeof(text) - 1, "Title ID %08X", s_tuGame.titleId);
+    if (s_tuShown.mediaId) _snprintf(text, sizeof(text) - 1, L("Title ID %08X  " UI_CH_MIDDOT "  Media ID %08X"), s_tuGame.titleId, s_tuShown.mediaId);
+    else _snprintf(text, sizeof(text) - 1, L("Title ID %08X"), s_tuGame.titleId);
     text[sizeof(text) - 1] = 0;
     UiText(UI_REGULAR, 13, 76, 478, COL_DIM, text, UI_LEFT);
     UiTextFit(UI_REGULAR, 13, 300, s_tuGame.path, fit, sizeof(fit));
     UiText(UI_REGULAR, 13, 76, 498, COL_DIM, fit, UI_LEFT);
     UiText(UI_BOLD, 12, 76, 530, COL_DIM, "ESTADO", UI_LEFT);
-    if (active) _snprintf(text, sizeof(text) - 1, "TU %d activo", active);
+    if (active) _snprintf(text, sizeof(text) - 1, L("TU %d activo"), active);
     else _snprintf(text, sizeof(text) - 1, "Sin TU activo");
     text[sizeof(text) - 1] = 0;
     UiText(UI_BOLD, 18, 76, 554, active ? COL_OK : COL_TEXT, text, UI_LEFT);
     if (newest > active)
     {
-        _snprintf(text, sizeof(text) - 1, "Hay una versi\xC3\xB3n m\xC3\xA1s nueva: TU %d", newest);
+        _snprintf(text, sizeof(text) - 1, L("Hay una versi\xC3\xB3n m\xC3\xA1s nueva: TU %d"), newest);
         text[sizeof(text) - 1] = 0;
         UiText(UI_REGULAR, 14, 76, 580, COL_YELLOW, text, UI_LEFT);
     }
@@ -193,11 +199,11 @@ void TuScreenDraw(void)
             const TuRow &r = s_tuShown.row[i];
             int sel = i == s_tuSel;
             if (sel) DrawSelectRow(436, y, 780, 52);
-            if (r.version) _snprintf(text, sizeof(text) - 1, "TU %d", r.version);
+            if (r.version) _snprintf(text, sizeof(text) - 1, L("TU %d"), r.version);
             else _snprintf(text, sizeof(text) - 1, "TU");
             text[sizeof(text) - 1] = 0;
             UiText(sel ? UI_BOLD : UI_REGULAR, 17, cols[0] + 4, y + 26, COL_TEXT, text, UI_LEFT);
-            _snprintf(text, sizeof(text) - 1, "v%lu", r.baseVersion);
+            _snprintf(text, sizeof(text) - 1, L("v%lu"), r.baseVersion);
             text[sizeof(text) - 1] = 0;
             UiText(UI_REGULAR, 15, cols[1], y + 26, COL_TEXT, text, UI_LEFT);
             kb_size(r.sizeKb, text, sizeof(text));
@@ -236,19 +242,19 @@ void TuScreenDraw(void)
     else if (s_tuShown.rows)
     {
         const TuRow &r = s_tuShown.row[s_tuSel];
-        _snprintf(text, sizeof(text) - 1, "AL PULSAR A SOBRE TU %d", r.version);
+        _snprintf(text, sizeof(text) - 1, L("AL PULSAR A SOBRE TU %d"), r.version);
         text[sizeof(text) - 1] = 0;
         UiText(UI_BOLD, 12, 448, 464, COL_DIM, text, UI_LEFT);
         if (r.state == TU_ACTIVE) _snprintf(text, sizeof(text) - 1, "Ya est\xC3\xA1 activo  " UI_CH_MIDDOT "  X lo desactiva");
         else if (active)
-            _snprintf(text, sizeof(text) - 1, "%s  " UI_CH_RCHEVRON "  activar  " UI_CH_RCHEVRON "  desactivar el TU %d",
-                      r.state == TU_REMOTE ? "Descargar" : "Ya descargado", active);
-        else _snprintf(text, sizeof(text) - 1, "%s  " UI_CH_RCHEVRON "  activar", r.state == TU_REMOTE ? "Descargar" : "Ya descargado");
+            _snprintf(text, sizeof(text) - 1, L("%s  " UI_CH_RCHEVRON "  activar  " UI_CH_RCHEVRON "  desactivar el TU %d"),
+                      r.state == TU_REMOTE ? L("Descargar") : L("Ya descargado"), active);
+        else _snprintf(text, sizeof(text) - 1, L("%s  " UI_CH_RCHEVRON "  activar"), r.state == TU_REMOTE ? L("Descargar") : L("Ya descargado"));
         text[sizeof(text) - 1] = 0;
         UiText(UI_BOLD, 16, 448, 492, COL_TEXT, text, UI_LEFT);
         if (r.file[0])
         {
-            _snprintf(text, sizeof(text) - 1, "Archivo: %s", r.file);
+            _snprintf(text, sizeof(text) - 1, L("Archivo: %s"), r.file);
             text[sizeof(text) - 1] = 0;
             UiText(UI_REGULAR, 13, 448, 522, COL_DIM, text, UI_LEFT);
         }
@@ -330,7 +336,7 @@ int TuAllScreenInput(WORD b)
         if (n)
         {
             char text[64];
-            _snprintf(text, sizeof(text) - 1, "%d TU en cola", n);
+            _snprintf(text, sizeof(text) - 1, L("%d TU en cola"), n);
             text[sizeof(text) - 1] = 0;
             Toast(text);
         }
@@ -356,13 +362,13 @@ void TuAllScreenDraw(void)
     }
     UiText(UI_BOLD, 26, 48, 104, COL_TEXT, "Buscar actualizaciones", UI_LEFT);
     UiPanel(48, 128, 1184, 484, 14);
-    if (s_chkDone < s_chkTotal) _snprintf(text, sizeof(text) - 1, "TODA LA BIBLIOTECA  " UI_CH_MIDDOT "  %d DE %d JUEGOS REVISADOS", s_chkDone, s_chkTotal);
-    else _snprintf(text, sizeof(text) - 1, "TODA LA BIBLIOTECA  " UI_CH_MIDDOT "  %d JUEGOS REVISADOS", s_chkTotal);
+    if (s_chkDone < s_chkTotal) _snprintf(text, sizeof(text) - 1, L("TODA LA BIBLIOTECA  " UI_CH_MIDDOT "  %d DE %d JUEGOS REVISADOS"), s_chkDone, s_chkTotal);
+    else _snprintf(text, sizeof(text) - 1, L("TODA LA BIBLIOTECA  " UI_CH_MIDDOT "  %d JUEGOS REVISADOS"), s_chkTotal);
     text[sizeof(text) - 1] = 0;
     UiText(UI_BOLD, 12, 76, 150, COL_DIM, text, UI_LEFT);
     if (newer)
     {
-        _snprintf(text, sizeof(text) - 1, "%d con TU nuevo", newer);
+        _snprintf(text, sizeof(text) - 1, L("%d con TU nuevo"), newer);
         text[sizeof(text) - 1] = 0;
         chip(1204 - UiTextWidth(UI_BOLD, 12, text) - 20, 150, text, COL_YELLOW, 1);
     }
@@ -383,11 +389,11 @@ void TuAllScreenDraw(void)
         UiText(sel ? UI_BOLD : UI_REGULAR, 16, 136, y + 27, COL_TEXT, fit, UI_LEFT);
         if (c.state == TUC_WAITING) { UiText(UI_REGULAR, 14, 482, y + 27, COL_DIM, "Buscando" UI_CH_ELLIPSIS, UI_LEFT); continue; }
         if (c.state == TUC_FAILED) { UiText(UI_REGULAR, 14, 482, y + 27, COL_DIM, "XboxUnity no respondi\xC3\xB3", UI_LEFT); continue; }
-        if (c.active) _snprintf(text, sizeof(text) - 1, "TU %d", c.active);
+        if (c.active) _snprintf(text, sizeof(text) - 1, L("TU %d"), c.active);
         else strcpy(text, "-");
         UiText(UI_REGULAR, 15, 482, y + 27, c.active ? COL_TEXT : COL_DIM, text, UI_LEFT);
         if (c.state == TUC_NONE) { chip(972, y + 27, "Sin TU", COL_DIM, 0); continue; }
-        _snprintf(text, sizeof(text) - 1, "TU %d", c.newest);
+        _snprintf(text, sizeof(text) - 1, L("TU %d"), c.newest);
         text[sizeof(text) - 1] = 0;
         UiText(UI_BOLD, 15, 652, y + 27, grp == 0 ? COL_YELLOW : COL_DIM, text, UI_LEFT);
         kb_size(c.best.sizeKb, text, sizeof(text));
@@ -411,7 +417,7 @@ void TuAllScreenDraw(void)
     if (st.busy || st.queued > 0)
     {
         float f = st.total ? (float)st.got / st.total : 0.0f;
-        _snprintf(text, sizeof(text) - 1, "%s  " UI_CH_MIDDOT "  %d %%", st.what[0] ? st.what : "En cola" UI_CH_ELLIPSIS, (int)(f * 100));
+        _snprintf(text, sizeof(text) - 1, "%s  " UI_CH_MIDDOT "  %d %%", st.what[0] ? st.what : L("En cola" UI_CH_ELLIPSIS), (int)(f * 100));
         text[sizeof(text) - 1] = 0;
         UiText(UI_REGULAR, 13, 76, 590, COL_TEXT, text, UI_LEFT);
         bar(700, 585, 500, f, AccentColor(255), 8);
@@ -420,7 +426,7 @@ void TuAllScreenDraw(void)
     {
         char sz[32];
         kb_size(markedKb, sz, sizeof(sz));
-        _snprintf(text, sizeof(text) - 1, "%d marcados  " UI_CH_MIDDOT "  %s  " UI_CH_MIDDOT "  se instalan en cola y cada uno queda activo al terminar", marked, sz);
+        _snprintf(text, sizeof(text) - 1, L("%d marcados  " UI_CH_MIDDOT "  %s  " UI_CH_MIDDOT "  se instalan en cola y cada uno queda activo al terminar"), marked, sz);
         text[sizeof(text) - 1] = 0;
         UiText(UI_REGULAR, 13, 76, 590, COL_DIM, text, UI_LEFT);
     }
@@ -506,7 +512,7 @@ static void owner_name(const char *profile, char *out, int size)
             return;
         }
     }
-    _snprintf(out, size - 1, "Perfil %s", profile + (strlen(profile) > 6 ? strlen(profile) - 6 : 0));
+    _snprintf(out, size - 1, L("Perfil %s"), profile + (strlen(profile) > 6 ? strlen(profile) - 6 : 0));
     out[size - 1] = 0;
 }
 
@@ -763,7 +769,7 @@ void ContentScreenDraw(void)
     ULONGLONG total = 0, catSize;
     JobStatus js;
     JobGet(&js);
-    _snprintf(text, sizeof(text) - 1, "Contenido  " UI_CH_MIDDOT "  %s", s_cGame.name);
+    _snprintf(text, sizeof(text) - 1, L("Contenido  " UI_CH_MIDDOT "  %s"), s_cGame.name);
     text[sizeof(text) - 1] = 0;
     UiTextFit(UI_BOLD, 26, 1100, text, fit, sizeof(fit));
     UiText(UI_BOLD, 26, 48, 104, COL_TEXT, fit, UI_LEFT);
@@ -843,7 +849,7 @@ void ContentScreenDraw(void)
             bar(510, y, 420, used, used > 0.9f ? COL_RED : AccentColor(255), 10);
             FormatSize(av.QuadPart, a, sizeof(a));
             FormatSize(tot.QuadPart, t, sizeof(t));
-            _snprintf(text, sizeof(text) - 1, "%s libres de %s", a, t);
+            _snprintf(text, sizeof(text) - 1, L("%s libres de %s"), a, t);
             text[sizeof(text) - 1] = 0;
             UiText(UI_REGULAR, 13, 946, y + 5, COL_DIM, text, UI_LEFT);
             y += 30;
@@ -882,7 +888,7 @@ void ContentScreenDraw(void)
             if (GetDiskFreeSpaceExA(root, &av, &tot, &fr))
             {
                 FormatSize(av.QuadPart, a, sizeof(a));
-                _snprintf(text, sizeof(text) - 1, "%s libres", a);
+                _snprintf(text, sizeof(text) - 1, L("%s libres"), a);
                 text[sizeof(text) - 1] = 0;
                 UiText(UI_REGULAR, 13, 808, 269 + i * 52, COL_DIM, text, UI_RIGHT);
             }
@@ -894,7 +900,7 @@ void ContentScreenDraw(void)
         const CItem *it = cat_item(s_cSel);
         dim_overlay();
         UiPanel(390, 260, 500, 170, 16);
-        _snprintf(text, sizeof(text) - 1, "\xC2\xBF" "Borrar %s?", it ? it->name : "");
+        _snprintf(text, sizeof(text) - 1, L("\xC2\xBF" "Borrar %s?"), it ? it->name : "");
         text[sizeof(text) - 1] = 0;
         UiTextFit(UI_BOLD, 20, 440, text, fit, sizeof(fit));
         UiText(UI_BOLD, 20, 640, 310, COL_TEXT, fit, UI_CENTER);
@@ -924,6 +930,9 @@ static int s_secSel, s_rowSel;
 static int s_group, s_adv;   // Ajustes: the square chosen; the advanced options shown in it
 static int s_coin;           // Comunidad > Donar: the way shown (s_donateWays)
 static int s_focus;          // 0 the squares, 1 inside one (its list)
+static int s_tile;          // the main page: the tile chosen (SECS: the updates card under them)
+static int s_detail;        // inside a section: the chosen option's own panel open (A), over the options
+static int s_wallPage, s_wallSel;   // Fondos > Fondos de pantalla: its page (as LAIKA 64's), its row
 static float s_paneScroll;
 static char s_reportPath[64];
 
@@ -976,8 +985,29 @@ static int module_loaded(const char *name)
     return XexGetModuleHandle(n, &h) == 0 && h;
 }
 
+// The backup's panel (Ajustes > Consola > Copia de seguridad; drawn below).
+enum { BKS_PARTS = 0, BKS_DRIVE = 4, BKS_SAVE, BKS_RESTORE, BKS_COUNT };
+static int s_bkFocus;       // 1: the pad moves inside the panel
+static int s_bkSel;         // BKS_* (0..3 a part)
+static int s_bkParts = BK_SETTINGS | BK_LIBRARY | BK_ACTIVITY;
+static int s_bkDrive;
+static int s_bkConfirm;     // the restore asked: its confirmation shown
+static int s_bkAsked;       // measured since the page was opened
+static void (*s_bkFlush)(void);
+void SystemSetBackupFlush(void (*flush)(void)) { s_bkFlush = flush; }
+static int backup_input(WORD b);
+static void bk_date(const char *name, char *out, int size, int shortForm);
+
+// The parental control's panel (Ajustes > Consola > Control parental; drawn below).
+enum { PR_ON = 0, PR_PIN, PR_PLAY, PR_SETTINGS, PR_HIDDEN, PR_EXIT, PR_COUNT };
+static int s_prFocus, s_prSel, s_prWant;   // s_prWant: its PIN asked to come in
+static int parental_input(WORD b);
+
 void SystemScreenOpen(void)
 {
+    s_bkFocus = s_bkConfirm = s_bkAsked = 0;
+    s_prFocus = s_prWant = 0;
+    BackupStateClear();
     unsigned char in[16], out[16];
     DWORD region = XGetGameRegion();
     int i;
@@ -991,7 +1021,7 @@ void SystemScreenOpen(void)
         static const char *const boards[] = { "?", "Fat (Xenon)", "Fat (Zephyr)", "Fat (Falcon / Opus)", "Fat (Jasper)", "Slim (Trinity)",
                                               "Slim (Corona)", "Slim (Winchester)" };
         int major = out[2] & 0x0F;
-        _snprintf(s_sys.board, sizeof(s_sys.board) - 1, "%s", major >= 1 && major <= 7 ? boards[major] : "Desconocido");
+        _snprintf(s_sys.board, sizeof(s_sys.board) - 1, "%s", major >= 1 && major <= 7 ? boards[major] : L("Desconocido"));
         _snprintf(s_sys.smc, sizeof(s_sys.smc) - 1, "%d.%d", out[2], out[3]);
         H64_INFO("[system] SMC version reply %02X %02X %02X %02X %02X %02X", out[0], out[1], out[2], out[3], out[4], out[5]);
     }
@@ -1015,13 +1045,16 @@ void SystemScreenOpen(void)
     s_rowSel = 0;
     s_focus = 0;
     s_adv = 0;
+    s_tile = 0;
+    s_detail = 0;
+    s_wallPage = 0;
 }
 
 static void format_uptime(char *out, int size)
 {
     DWORD s = GetTickCount() / 1000;
-    if (s >= 3600) _snprintf(out, size - 1, "%lu h %lu min", s / 3600, s / 60 % 60);
-    else _snprintf(out, size - 1, "%lu min", s / 60);
+    if (s >= 3600) _snprintf(out, size - 1, L("%lu h %lu min"), s / 3600, s / 60 % 60);
+    else _snprintf(out, size - 1, L("%lu min"), s / 60);
     out[size - 1] = 0;
 }
 
@@ -1043,12 +1076,12 @@ static void net_lines(char *ip, char *mac, char *type, int size)
         if (how != XNET_GET_XNADDR_PENDING && x.ina.s_addr)
         {
             const size_t n = strlen(ip);
-            _snprintf(ip + n, size - 1 - n, "%s", how & XNET_GET_XNADDR_STATIC ? "  (fija)" : how & XNET_GET_XNADDR_DHCP ? "  (autom\xC3\xA1tica)" : "");
+            _snprintf(ip + n, size - 1 - n, "%s", how & XNET_GET_XNADDR_STATIC ? L("  (fija)") : how & XNET_GET_XNADDR_DHCP ? L("  (autom\xC3\xA1tica)") : "");
         }
     }
     if (!(link & XNET_ETHERNET_LINK_ACTIVE)) _snprintf(type, size - 1, "Sin conexi\xC3\xB3n");
     else if (link & XNET_ETHERNET_LINK_WIRELESS) _snprintf(type, size - 1, "Wi-Fi");
-    else _snprintf(type, size - 1, "Cable%s", link & XNET_ETHERNET_LINK_100MBPS ? " (100 Mbps)" : link & XNET_ETHERNET_LINK_10MBPS ? " (10 Mbps)" : "");
+    else _snprintf(type, size - 1, L("Cable%s"), link & XNET_ETHERNET_LINK_100MBPS ? L(" (100 Mbps)") : link & XNET_ETHERNET_LINK_10MBPS ? L(" (10 Mbps)") : "");
     ip[size - 1] = mac[size - 1] = type[size - 1] = 0;
 }
 
@@ -1062,7 +1095,7 @@ static void write_report(void)
     int i;
     for (i = 0; i < 4 && !f; i++)
     {
-        _snprintf(path, sizeof(path) - 1, "%slaika_launch_sistema.txt", where[i]);
+        _snprintf(path, sizeof(path) - 1, L("%slaika_launch_sistema.txt"), where[i]);
         path[sizeof(path) - 1] = 0;
         f = fopen(path, "w");
     }
@@ -1093,7 +1126,7 @@ static void write_report(void)
     {
         char text[96];
         strncpy(s_reportPath, path, sizeof(s_reportPath) - 1);
-        _snprintf(text, sizeof(text) - 1, "Informe guardado en %s", path);
+        _snprintf(text, sizeof(text) - 1, L("Informe guardado en %s"), path);
         text[sizeof(text) - 1] = 0;
         Toast(text);
     }
@@ -1119,8 +1152,9 @@ static const char *const s_toolDesc[SEC_COUNT - SEC_T_WEATHER] = {
     "Muestra u oculta en la biblioteca los juegos que has escondido.",
     "Cu\xC3\xA1nto has jugado a cada juego y tus \xC3\xBAltimas partidas." };
 
-#define PX 664.0f            // the right pane's content: from x, this wide
-#define PW 544.0f
+static float s_px = 664, s_pw = 544;   // the right pane / a panel's content: from x, this wide
+#define PX s_px            // the right pane's content: from x, this wide
+#define PW s_pw
 
 // How many rows a section changes (0: it only shows), and the first settings row of a settings group.
 static int section_rows(int sec, int *first)
@@ -1151,43 +1185,66 @@ static int section_action(int sec)
 }
 
 // ---- The six groups and what each lists: settings rows, fan rows, tools (A opens them), facts (shown on the right) ----
-enum { IT_ROW = 0, IT_FAN, IT_ACT, IT_INFO, IT_COMM, IT_UPDATE };   // IT_UPDATE: LAIKA Launch's own updater   // IT_COMM: a community panel (COMM_*)
+enum { IT_ROW = 0, IT_FAN, IT_ACT, IT_INFO, IT_COMM, IT_UPDATE, IT_BACKUP, IT_PARENTAL, IT_WALL };   // IT_WALL: the wallpapers' page   // IT_PARENTAL: parental control   // IT_BACKUP: the backup to USB   // IT_UPDATE: LAIKA Launch's own updater   // IT_COMM: a community panel (COMM_*)
 enum { COMM_SOCIAL = 0, COMM_SUPPORT, COMM_DONATE, COMM_AVATARS };
 struct SetItem { int type, id; };
-#define GROUPS 8
+// ---- Ajustes as LAIKA 64's settings (its xb_menu.cpp kodi_draw): the sections as tiles; inside one its parts on a side
+// bar and their options under each part's name on the right ----
+#define SECS 8
+#define PARTS_MAX 4
+#define PART_ITEMS 12
+struct SetPart { const char *name; unsigned char icon; SetItem items[PART_ITEMS]; };
+struct SetSec { const char *name; unsigned char icon; const char *desc; SetPart parts[PARTS_MAX]; };
+static const SetSec s_secs[SECS] = {
+    { "Apariencia", UI_ICON_INTERFACE, "El estilo de inicio, el idioma, el tama\xC3\xB1o, los colores y lo que muestra la cabecera.",
+      { { "Inicio", UI_ICON_LAYOUT, { { IT_ROW, ROW_HOMESTYLE }, { IT_ROW, ROW_LANG }, { IT_ROW, ROW_UIZOOM }, { IT_ROW, ROW_UIRES }, { IT_ROW, ROW_FONT },
+                                     { IT_ROW, ROW_MENUSTYLE }, { -1, 0 } } },
+        { "Colores", UI_ICON_PALETTE, { { IT_ROW, ROW_BCOLOR }, { IT_ROW, ROW_PCOLOR }, { IT_ROW, ROW_POPACITY }, { IT_ROW, ROW_PROUND }, { IT_ROW, ROW_BWIDTH },
+                                        { IT_ROW, ROW_BOPACITY }, { -1, 0 } } },
+        { "Cabecera", UI_ICON_CLOCK, { { IT_ROW, ROW_BAND }, { IT_ROW, ROW_WEATHER }, { -1, 0 } } },
+        { "Salvapantallas", UI_ICON_EYE, { { IT_ROW, ROW_SAVER }, { -1, 0 } } } } },
+    { "Fondos", UI_ICON_TEXTURE, "El fondo animado con sus colores y su velocidad, tus fondos de pantalla y el fondo de cada juego.",
+      { { "Fondo animado", UI_ICON_TEXTURE, { { IT_ROW, ROW_FX }, { IT_ROW, ROW_FXC1 }, { IT_ROW, ROW_FXC2 }, { IT_ROW, ROW_FXC3 }, { IT_ROW, ROW_FXSPEED }, { -1, 0 } } },
+        { "Fondos de pantalla", UI_ICON_FRAME, { { IT_WALL, 0 }, { -1, 0 } } },
+        { "Fondo de cada juego", UI_ICON_FRAME, { { IT_ROW, ROW_GAMEBG }, { IT_ROW, ROW_BGDIM }, { IT_ROW, ROW_BGBLUR }, { IT_ROW, ROW_KENBURNS },
+                                                  { IT_ROW, ROW_BGCYCLE }, { IT_ROW, ROW_BGTRANS }, { IT_ROW, ROW_BGFALLBACK }, { IT_ROW, ROW_FXOVER },
+                                                  { IT_ROW, ROW_EXTRAS }, { -1, 0 } } } } },
+    { "Sonido", UI_ICON_SOUND, "La m\xC3\xBAsica de fondo (en orden o aleatoria, su pista y volumen) y los sonidos del men\xC3\xBA.",
+      { { "M\xC3\xBAsica", UI_ICON_MUSIC, { { IT_ROW, ROW_MUSIC }, { IT_ROW, ROW_MUSICORDER }, { IT_ROW, ROW_TRACK }, { IT_ROW, ROW_MUSICVOL }, { IT_ROW, ROW_SKIP },
+                                            { -1, 0 } } },
+        { "Sonidos del men\xC3\xBA", UI_ICON_SOUND, { { IT_ROW, ROW_SFX }, { IT_ROW, ROW_SFXSTYLE }, { IT_ROW, ROW_SFXVOL }, { -1, 0 } } } } },
+    { "Biblioteca", UI_ICON_LIST, "Los nombres y portadas de tus juegos, sus descripciones, el disco y las carpetas donde se buscan.",
+      { { "Nombres y portadas", UI_ICON_GLOBE, { { IT_ROW, ROW_NAMELANG }, { IT_ROW, ROW_NAMESRC }, { IT_ROW, ROW_REGION }, { IT_ROW, ROW_FALLBACK }, { -1, 0 } } },
+        { "Juegos", UI_ICON_LIST, { { IT_ROW, ROW_TRANSDESC }, { IT_ROW, ROW_DISC }, { IT_ACT, 7 }, { IT_ACT, 9 }, { -1, 0 } } } } },
+    { "Online", UI_ICON_GLOBE, "Tu cuenta de LAIKA 64, sus perfiles en la consola y los avisos de LAIKA Online.",
+      { { "Cuenta", UI_ICON_PERSON, { { IT_ACT, 13 }, { IT_ACT, 14 }, { IT_ACT, 4 }, { -1, 0 } } },
+        { "Avisos", UI_ICON_CHAT, { { IT_ROW, ROW_NROOMS }, { IT_ROW, ROW_NGAMES }, { IT_ROW, ROW_NPLAYERS }, { -1, 0 } } } } },
+    { "Consola", UI_ICON_SYSTEM, "Temperaturas y ventiladores, el FTP, las actualizaciones, la copia de seguridad y el control parental.",
+      { { "Temperaturas", UI_ICON_CHART, { { IT_ROW, ROW_TEMPS }, { IT_ROW, ROW_TEMPWARN }, { IT_ROW, ROW_TEMPUNIT }, { -1, 0 } } },
+        { "Ventiladores", UI_ICON_SPEAKERS, { { IT_FAN, 0 }, { IT_FAN, 1 }, { IT_FAN, 2 }, { IT_FAN, 4 }, { IT_FAN, 5 }, { IT_FAN, 6 }, { -1, 0 } } },
+        { "FTP", UI_ICON_GLOBE, { { IT_ROW, ROW_FTP }, { IT_ROW, ROW_FTPUSER }, { IT_ROW, ROW_FTPPASS }, { IT_ROW, ROW_FTPPORT }, { -1, 0 } } },
+        { "Mantenimiento", UI_ICON_LOAD, { { IT_UPDATE, 0 }, { IT_BACKUP, 0 }, { IT_PARENTAL, 0 }, { IT_INFO, SEC_STORAGE }, { IT_INFO, SEC_NET },
+                                           { IT_INFO, SEC_CONSOLE }, { IT_INFO, SEC_TIME }, { IT_INFO, SEC_PLUGINS }, { IT_INFO, SEC_REPORT }, { -1, 0 } } } } },
+    { "Comunidad", UI_ICON_HEART, "La comunidad de LAIKA 64: Discord y Telegram, apoyar el proyecto y los avatares animados.",
+      { { "LAIKA 64", UI_ICON_HEART, { { IT_COMM, COMM_SOCIAL }, { IT_COMM, COMM_SUPPORT }, { IT_COMM, COMM_DONATE }, { IT_COMM, COMM_AVATARS }, { -1, 0 } } } } },
+    { "Herramientas", UI_ICON_SLIDERS, "El clima, buscar un juego, los archivos de la consola, los Title Updates y tu actividad.",
+      { { "Herramientas", UI_ICON_SLIDERS, { { IT_ACT, 10 }, { IT_ACT, 5 }, { IT_ACT, 3 }, { IT_ACT, 8 }, { IT_ACT, 6 }, { -1, 0 } } } } },
+};
+// each section's colour (LAIKA 64's kodi_colour for the same symbols; the selection's for the others)
+static D3DCOLOR sec_colour(int sec)
+{
+    switch (s_secs[sec].icon)
+    {
+    case UI_ICON_GLOBE: return D3DCOLOR_ARGB(255, 80, 210, 120);
+    case UI_ICON_SOUND: return D3DCOLOR_ARGB(255, 240, 90, 140);
+    case UI_ICON_SYSTEM: return D3DCOLOR_ARGB(255, 150, 175, 225);
+    case UI_ICON_INTERFACE: return D3DCOLOR_ARGB(255, 190, 120, 255);
+    case UI_ICON_HEART: return D3DCOLOR_ARGB(255, 255, 110, 140);
+    case UI_ICON_TEXTURE: return D3DCOLOR_ARGB(255, 230, 140, 255);
+    }
+    return AccentColor(255);
+}
 #define ITEMS_MAX 32
-static const char *const s_groupNames[GROUPS] = { "Apariencia", "Sonido", "Biblioteca", "Online", "Clima", "Comunidad", "Consola", "Herramientas" };
-// the squares that open a page of their own (SystemScreenInput's answers: 4 LAIKA Online, 10 the weather); 0 a list
-static const int s_groupOpens[GROUPS] = { 0, 0, 0, 4, 10, 0, 0, 0 };
-static const unsigned char s_groupIcons[GROUPS] = { UI_ICON_LAYOUT, UI_ICON_MUSIC, UI_ICON_LIST, UI_ICON_FRIENDS, UI_ICON_SUN, UI_ICON_HEART, UI_ICON_SYSTEM, UI_ICON_CROSSHAIR };
-static const D3DCOLOR s_groupCols[GROUPS] = { D3DCOLOR_ARGB(255, 52, 120, 210), D3DCOLOR_ARGB(255, 230, 168, 32), D3DCOLOR_ARGB(255, 34, 152, 72),
-                                              D3DCOLOR_ARGB(255, 58, 104, 214), D3DCOLOR_ARGB(255, 240, 140, 40), D3DCOLOR_ARGB(255, 212, 52, 52),
-                                              D3DCOLOR_ARGB(255, 124, 74, 196), D3DCOLOR_ARGB(255, 72, 78, 98) };
-// each group: what most people change, then (after "Opciones avanzadas") the rest
-static const SetItem s_common[GROUPS][14] = {
-    { { IT_ROW, ROW_HOMESTYLE }, { IT_ROW, ROW_FX }, { IT_ROW, ROW_GAMEBG }, { IT_ROW, ROW_UIZOOM }, { IT_ROW, ROW_BCOLOR }, { IT_ROW, ROW_BAND },
-      { IT_ROW, ROW_WEATHER }, { IT_ROW, ROW_TEMPS }, { IT_ROW, ROW_SAVER }, { -1, 0 } },
-    { { IT_ROW, ROW_MUSIC }, { IT_ROW, ROW_TRACK }, { IT_ROW, ROW_MUSICVOL }, { IT_ROW, ROW_SKIP }, { IT_ROW, ROW_SFX }, { IT_ROW, ROW_SFXVOL }, { -1, 0 } },
-    { { IT_ROW, ROW_NAMELANG }, { IT_ROW, ROW_REGION }, { IT_ROW, ROW_DISC }, { IT_ROW, ROW_TRANSDESC }, { IT_ACT, 7 }, { IT_ACT, 9 }, { -1, 0 } },
-    { { -1, 0 } },
-    { { -1, 0 } },
-    { { IT_COMM, COMM_SUPPORT }, { IT_COMM, COMM_DONATE }, { IT_COMM, COMM_SOCIAL }, { IT_COMM, COMM_AVATARS }, { IT_ROW, ROW_NROOMS },
-      { IT_ROW, ROW_NGAMES }, { IT_ROW, ROW_NPLAYERS }, { -1, 0 } },
-    { { IT_UPDATE, 0 }, { IT_FAN, 0 }, { IT_FAN, 1 }, { IT_INFO, SEC_STORAGE }, { IT_INFO, SEC_NET }, { IT_ROW, ROW_FTP }, { IT_ROW, ROW_FTPUSER }, { IT_ROW, ROW_FTPPASS },
-      { IT_ROW, ROW_FTPPORT }, { IT_INFO, SEC_CONSOLE }, { IT_INFO, SEC_TIME }, { -1, 0 } },
-    { { IT_ACT, 5 }, { IT_ACT, 3 }, { IT_ACT, 8 }, { IT_ACT, 6 }, { IT_ACT, 7 }, { IT_ACT, 9 }, { -1, 0 } } };
-static const SetItem s_advanced[GROUPS][24] = {
-    { { IT_ROW, ROW_UIRES }, { IT_ROW, ROW_FONT }, { IT_ROW, ROW_BWIDTH }, { IT_ROW, ROW_BOPACITY }, { IT_ROW, ROW_POPACITY }, { IT_ROW, ROW_PCOLOR },
-      { IT_ROW, ROW_PROUND }, { IT_ROW, ROW_FXC1 }, { IT_ROW, ROW_FXC2 }, { IT_ROW, ROW_FXC3 }, { IT_ROW, ROW_FXSPEED }, { IT_ROW, ROW_BGDIM },
-      { IT_ROW, ROW_BGBLUR }, { IT_ROW, ROW_KENBURNS }, { IT_ROW, ROW_BGCYCLE }, { IT_ROW, ROW_FXOVER }, { IT_ROW, ROW_BGTRANS }, { IT_ROW, ROW_BGFALLBACK },
-      { IT_ROW, ROW_TEMPWARN }, { IT_ROW, ROW_TEMPUNIT }, { -1, 0 } },
-    { { IT_ROW, ROW_SFXSTYLE }, { -1, 0 } },
-    { { IT_ROW, ROW_NAMESRC }, { IT_ROW, ROW_FALLBACK }, { IT_ROW, ROW_EXTRAS }, { -1, 0 } },
-    { { -1, 0 } },
-    { { -1, 0 } },
-    { { -1, 0 } },
-    { { IT_FAN, 2 }, { IT_FAN, 4 }, { IT_FAN, 5 }, { IT_FAN, 6 }, { IT_INFO, SEC_PLUGINS }, { IT_INFO, SEC_REPORT }, { -1, 0 } },
-    { { -1, 0 } } };
 // the tools (IT_ACT: SystemScreenInput's answers) and the facts (IT_INFO: a section's details)
 static const char *act_name(int code)
 {
@@ -1200,6 +1257,8 @@ static const char *act_name(int code)
     case 7: return "Carpetas de juegos";
     case 8: return "Actualizaciones (TU)";
     case 9: return g_settings.showHidden ? "Juegos ocultos: se muestran" : "Juegos ocultos: no se muestran";
+    case 13: return "Mi cuenta";
+    case 14: return "Perfiles de LAIKA 64";
     default: return "Mis ciudades";
     }
 }
@@ -1219,23 +1278,25 @@ static const char *act_desc(int code)
 }
 static unsigned char act_icon(int code)
 {
-    static const unsigned char icons[11] = { 0, 0, 0, UI_ICON_SAVE, UI_ICON_FRIENDS, UI_ICON_CROSSHAIR, UI_ICON_CHART, UI_ICON_RESET, UI_ICON_LOAD, UI_ICON_EYE, UI_ICON_SUN };
-    return code >= 0 && code <= 10 ? icons[code] : UI_ICON_INFO;
+    static const unsigned char icons[15] = { 0, 0, 0, UI_ICON_SAVE, UI_ICON_FRIENDS, UI_ICON_CROSSHAIR, UI_ICON_CHART, UI_ICON_RESET, UI_ICON_LOAD, UI_ICON_EYE, UI_ICON_SUN,
+                                             0, 0, UI_ICON_PERSON, UI_ICON_FRIENDS };
+    return code >= 0 && code <= 14 ? icons[code] : UI_ICON_INFO;
 }
 
-static SetItem s_items[ITEMS_MAX];   // inside a square: its list as shown (the "Opciones avanzadas" row: type -2)
-static int s_itemCount;
+static SetItem s_items[ITEMS_MAX];   // inside a section: its options, part after part
+static int s_itemPart[ITEMS_MAX], s_itemCount;
+static float s_openAt = -10, s_lastDraw = -10, s_pageAt = -10;
 
 static void items_build(void)
 {
-    int i;
+    int p, i;
     s_itemCount = 0;
-    for (i = 0; s_common[s_group][i].type >= 0; i++) s_items[s_itemCount++] = s_common[s_group][i];
-    if (s_advanced[s_group][0].type < 0) return;
-    s_items[s_itemCount].type = -2;
-    s_items[s_itemCount++].id = 0;
-    if (s_adv)
-        for (i = 0; s_advanced[s_group][i].type >= 0 && s_itemCount < ITEMS_MAX; i++) s_items[s_itemCount++] = s_advanced[s_group][i];
+    for (p = 0; p < PARTS_MAX && s_secs[s_group].parts[p].name; p++)
+        for (i = 0; i < PART_ITEMS && s_secs[s_group].parts[p].items[i].type >= 0 && s_itemCount < ITEMS_MAX; i++)
+        {
+            s_itemPart[s_itemCount] = p;
+            s_items[s_itemCount++] = s_secs[s_group].parts[p].items[i];
+        }
 }
 
 static const char *item_name(const SetItem *it)
@@ -1247,6 +1308,9 @@ static const char *item_name(const SetItem *it)
     case IT_ACT: return act_name(it->id);
     case IT_INFO: return s_secNames[it->id];
     case IT_UPDATE: return "Actualizar LAIKA Launch";
+    case IT_BACKUP: return "Copia de seguridad";
+    case IT_PARENTAL: return "Control parental";
+    case IT_WALL: return "Fondos de pantalla";
     case IT_COMM:
         return it->id == COMM_SUPPORT ? "Apoya LAIKA" : it->id == COMM_DONATE ? "Donar" : it->id == COMM_SOCIAL ? "Discord y Telegram" : "Avatares animados";
     }
@@ -1262,72 +1326,12 @@ static unsigned char item_icon(const SetItem *it)
     case IT_ACT: return act_icon(it->id);
     case IT_INFO: return s_secIcons[it->id];
     case IT_UPDATE: return UI_ICON_LOAD;
+    case IT_BACKUP: return UI_ICON_SAVE;
+    case IT_PARENTAL: return UI_ICON_PERSON;
+    case IT_WALL: return UI_ICON_FRAME;
     case IT_COMM: return it->id == COMM_SUPPORT ? UI_ICON_HEART : it->id == COMM_DONATE ? UI_ICON_TROPHY : it->id == COMM_SOCIAL ? UI_ICON_CHAT : UI_ICON_PERSON;
     }
     return UI_ICON_SLIDERS;
-}
-
-// ---- Input ----
-int SystemScreenInput(WORD b)
-{
-    if (SettingsKeyboardBusy()) return 0;
-    if (!s_focus)
-    {
-        // the squares: three by two
-        if (b & XINPUT_GAMEPAD_X) write_report();
-        if (b & XINPUT_GAMEPAD_B) return 1;
-        if (b & XINPUT_GAMEPAD_DPAD_RIGHT) { if (s_group % 4 < 3) s_group++; }
-        if (b & XINPUT_GAMEPAD_DPAD_LEFT) { if (s_group % 4 > 0) s_group--; }
-        if (b & XINPUT_GAMEPAD_DPAD_DOWN) { if (s_group < 4) s_group += 4; }
-        if (b & XINPUT_GAMEPAD_DPAD_UP) { if (s_group >= 4) s_group -= 4; }
-        if (b & XINPUT_GAMEPAD_A)
-        {
-            if (s_groupOpens[s_group]) return s_groupOpens[s_group];
-            s_focus = 1; s_rowSel = 0; s_adv = 0; s_paneScroll = 0; items_build(); UiFade(0.15f);
-        }
-        return 0;
-    }
-    items_build();
-    if (b & XINPUT_GAMEPAD_B) { s_focus = 0; return 0; }
-    if (b & (XINPUT_GAMEPAD_LEFT_SHOULDER | XINPUT_GAMEPAD_RIGHT_SHOULDER))
-    {
-        // the next / last square with a list (the page ones skipped)
-        const int step = b & XINPUT_GAMEPAD_RIGHT_SHOULDER ? 1 : GROUPS - 1;
-        do s_group = (s_group + step) % GROUPS; while (s_groupOpens[s_group]);
-        s_rowSel = 0;
-        s_adv = 0;
-        return 0;
-    }
-    if (b & XINPUT_GAMEPAD_DPAD_DOWN) { if (s_rowSel + 1 < s_itemCount) s_rowSel++; }
-    if (b & XINPUT_GAMEPAD_DPAD_UP) { if (s_rowSel > 0) s_rowSel--; }
-    if (s_rowSel < s_itemCount)
-    {
-        const SetItem *it = &s_items[s_rowSel];
-        const int dir = b & XINPUT_GAMEPAD_DPAD_RIGHT ? 1 : b & XINPUT_GAMEPAD_DPAD_LEFT ? -1 : (b & XINPUT_GAMEPAD_A) ? 1 : 0;
-        if (it->type == IT_COMM && it->id == COMM_DONATE && (b & (XINPUT_GAMEPAD_DPAD_LEFT | XINPUT_GAMEPAD_DPAD_RIGHT))) s_coin = (s_coin + dir + 6) % 6;
-        else if (it->type == IT_ROW && it->id == ROW_FTPPORT && (b & XINPUT_GAMEPAD_A)) SettingsRowChange(it->id, 2);
-        else if (it->type == IT_ROW && dir) SettingsRowChange(it->id, dir);
-        else if (it->type == IT_FAN && dir) FanRowChange(it->id, dir);
-        else if (b & XINPUT_GAMEPAD_A)
-        {
-            if (it->type == -2) { s_adv = !s_adv; items_build(); }
-            else if (it->type == IT_ACT) return it->id;
-            else if (it->type == IT_INFO) return section_action(it->id);
-            else if (it->type == IT_UPDATE)
-            {
-                char latest[32];
-                const int st = UpdateCheckState(latest, sizeof(latest)), inst = UpdateInstallState(NULL, 0);
-                if (inst == 2) return 11;
-                if (inst != 1)
-                {
-                    if (st == UPDATE_NEWER) UpdateInstallStart(latest);
-                    else if (st != UPDATE_CHECKING) UpdateCheckStart(H64_VERSION_STRING);
-                }
-            }
-        }
-    }
-    if (b & XINPUT_GAMEPAD_X) write_report();
-    return 0;
 }
 
 static void kv(float x, float y, float w, const char *k, const char *v, D3DCOLOR vc)
@@ -1479,7 +1483,7 @@ static void draw_section_details(int sec)
             const float cw = (PW - 32) / 3, x = PX + i * (cw + 16);
             UiRoundRect(x, 148, cw, 68, UiPanelRadius(14), COL_PANEL2, COL_PANEL2);
             UiText(UI_BOLD, 12, x + 18, 166, COL_DIM, names[i], UI_LEFT);
-            if (v[i] > 0) _snprintf(text, sizeof(text) - 1, "%d %s", temp_shown(v[i]), g_settings.tempUnit ? "F" : "C");
+            if (v[i] > 0) _snprintf(text, sizeof(text) - 1, "%d %s", temp_shown(v[i]), g_settings.tempUnit ? L("F") : L("C"));
             else strcpy(text, "-");
             text[sizeof(text) - 1] = 0;
             UiText(UI_BOLD, 26, x + 18, 196, temp_col(v[i]), text, UI_LEFT);
@@ -1517,13 +1521,13 @@ static void draw_section_details(int sec)
             UiText(UI_BOLD, 18, PX + 74, y + 26, COL_TEXT, text, UI_LEFT);
             UiText(UI_REGULAR, 13, PX + 132, y + 26, COL_DIM, kinds[i], UI_LEFT);
             FormatSize(fr, a, sizeof(a));
-            _snprintf(text, sizeof(text) - 1, "%s libres", a);
+            _snprintf(text, sizeof(text) - 1, L("%s libres"), a);
             text[sizeof(text) - 1] = 0;
             UiText(UI_BOLD, 15, PX + PW - 20, y + 26, COL_TEXT, text, UI_RIGHT);
             bar(PX + 74, y + 46, PW - 94, used, used > 0.9f ? COL_RED : AccentColor(255), 10);
             FormatSize(tot - fr, a, sizeof(a));
             FormatSize(tot, b2, sizeof(b2));
-            _snprintf(text, sizeof(text) - 1, "%s usados de %s", a, b2);
+            _snprintf(text, sizeof(text) - 1, L("%s usados de %s"), a, b2);
             text[sizeof(text) - 1] = 0;
             UiText(UI_REGULAR, 12, PX + 74, y + 74, COL_DIM, text, UI_LEFT);
             y += 104;
@@ -1536,8 +1540,8 @@ static void draw_section_details(int sec)
             UiRoundRing(PX + 28, y + 20, 20, 20, 10, 2, AccentColor(255));
             UiCircle(PX + 38, y + 30, 3, AccentColor(255));
             UiText(UI_BOLD, 18, PX + 74, y + 30, COL_TEXT, "Dvd", UI_LEFT);
-            if (ds.present && ds.discs > 1) _snprintf(text, sizeof(text) - 1, "%s (disco %d de %d)", g ? g->name : "Disco de juego", ds.disc, ds.discs);
-            else _snprintf(text, sizeof(text) - 1, "%s", ds.present ? (g ? g->name : "Disco de juego") : "Sin disco");
+            if (ds.present && ds.discs > 1) _snprintf(text, sizeof(text) - 1, L("%s (disco %d de %d)"), g ? g->name : L("Disco de juego"), ds.disc, ds.discs);
+            else _snprintf(text, sizeof(text) - 1, "%s", ds.present ? (g ? g->name : L("Disco de juego")) : L("Sin disco"));
             text[sizeof(text) - 1] = 0;
             UiTextFit(UI_REGULAR, 13, 400, text, a, sizeof(a));
             UiText(UI_REGULAR, 13, PX + 132, y + 30, COL_DIM, a, UI_LEFT);
@@ -1556,11 +1560,11 @@ static void draw_section_details(int sec)
         if (on) OnlineGet(on);
         ok = on && on->ok && GetTickCount() - on->at < 120000;
         kv_card(318, "Servidor LAIKA", ok ? "Responde" : "Sin respuesta", ok ? COL_OK : COL_DIM);
-        if (ok) _snprintf(text, sizeof(text) - 1, "%d en l\xC3\xAD" "nea  " UI_CH_MIDDOT "  %d salas", on->online, on->roomCount);
+        if (ok) _snprintf(text, sizeof(text) - 1, L("%d en l\xC3\xAD" "nea  " UI_CH_MIDDOT "  %d salas"), on->online, on->roomCount);
         else strcpy(text, "-");
         text[sizeof(text) - 1] = 0;
         kv_card(374, "LAIKA Online", text, COL_TEXT);
-        if (FtpAddress()[0]) _snprintf(text, sizeof(text) - 1, "ftp://%s:%d  (%s)", FtpAddress(), FtpPort(), g_settings.ftpUser);
+        if (FtpAddress()[0]) _snprintf(text, sizeof(text) - 1, L("ftp://%s:%d  (%s)"), FtpAddress(), FtpPort(), g_settings.ftpUser);
         else strcpy(text, g_settings.ftpOn ? "Sin red" : "Apagado");
         text[sizeof(text) - 1] = 0;
         kv_card(430, "FTP de LAUNCH", text, FtpAddress()[0] ? COL_OK : COL_DIM);
@@ -1573,10 +1577,10 @@ static void draw_section_details(int sec)
         UiRoundRect(PX, 150, PW, 60, UiPanelRadius(12), COL_PANEL2, COL_PANEL2);
         UiCircle(PX + 24, 180, 6, s_sys.dashLoaded ? COL_OK : COL_DIM);
         UiText(UI_BOLD, 16, PX + 42, 170, COL_TEXT, "DashLaunch", UI_LEFT);
-        _snprintf(text, sizeof(text) - 1, "%s  " UI_CH_MIDDOT "  %s", s_sys.dashLoaded ? "Cargado" : "No cargado", s_sys.iniFound ? s_sys.iniPath : "sin launch.ini");
+        _snprintf(text, sizeof(text) - 1, "%s  " UI_CH_MIDDOT "  %s", s_sys.dashLoaded ? L("Cargado") : L("No cargado"), s_sys.iniFound ? s_sys.iniPath : L("sin launch.ini"));
         text[sizeof(text) - 1] = 0;
         UiText(UI_REGULAR, 13, PX + 42, 194, COL_DIM, text, UI_LEFT);
-        _snprintf(text, sizeof(text) - 1, "Dash por defecto: %s", s_sys.dashDefault[0] ? s_sys.dashDefault : "-");
+        _snprintf(text, sizeof(text) - 1, L("Dash por defecto: %s"), s_sys.dashDefault[0] ? s_sys.dashDefault : "-");
         text[sizeof(text) - 1] = 0;
         UiTextFit(UI_REGULAR, 13, 190, text, fit, sizeof(fit));
         UiText(UI_REGULAR, 13, PX + PW - 20, 180, COL_DIM, fit, UI_RIGHT);
@@ -1587,7 +1591,7 @@ static void draw_section_details(int sec)
             UiCircle(PX + 24, y + 24, 6, s_sys.pluginLoaded[i] ? COL_OK : COL_DIM);
             UiTextFit(UI_BOLD, 15, 300, file_part(s_sys.plugin[i]), fit, sizeof(fit));
             UiText(UI_BOLD, 15, PX + 42, y + 24, COL_TEXT, fit, UI_LEFT);
-            _snprintf(text, sizeof(text) - 1, "%s  " UI_CH_MIDDOT "  plugin %d", s_sys.pluginLoaded[i] ? "Cargado" : "No cargado", i + 1);
+            _snprintf(text, sizeof(text) - 1, L("%s  " UI_CH_MIDDOT "  plugin %d"), s_sys.pluginLoaded[i] ? L("Cargado") : L("No cargado"), i + 1);
             text[sizeof(text) - 1] = 0;
             UiText(UI_REGULAR, 13, PX + PW - 20, y + 24, COL_DIM, text, UI_RIGHT);
             y += 56;
@@ -1607,10 +1611,10 @@ static void draw_section_details(int sec)
         _snprintf(text, sizeof(text) - 1, "%02d:%02d", st.wHour, st.wMinute);
         text[sizeof(text) - 1] = 0;
         UiText(UI_BOLD, 56, PX, 196, COL_TEXT, text, UI_LEFT);
-        _snprintf(text, sizeof(text) - 1, "%s %d de %s de %d", days[st.wDayOfWeek % 7], st.wDay, months[(st.wMonth + 11) % 12], st.wYear);
+        _snprintf(text, sizeof(text) - 1, L("%s %d de %s de %d"), L(days[st.wDayOfWeek % 7]), st.wDay, L(months[(st.wMonth + 11) % 12]), st.wYear);
         text[sizeof(text) - 1] = 0;
         UiText(UI_REGULAR, 18, PX, 248, COL_DIM, text, UI_LEFT);
-        if (off) _snprintf(text, sizeof(text) - 1, "Estaba mal %d d\xC3\xAD" "as: corregido con la hora del servidor", off < 0 ? -off : off);
+        if (off) _snprintf(text, sizeof(text) - 1, L("Estaba mal %d d\xC3\xAD" "as: corregido con la hora del servidor"), off < 0 ? -off : off);
         else strcpy(text, "Correcto");
         text[sizeof(text) - 1] = 0;
         kv_card(284, "Reloj", text, off ? COL_YELLOW : COL_OK);
@@ -1651,40 +1655,36 @@ static void item_value(const SetItem *it, char *out, int size, int *swatch)
     *swatch = -1;
     if (it->type == IT_ROW) SettingsRowValue(it->id, out, size, swatch);
     else if (it->type == IT_FAN) FanRowValue(it->id, out, size, &bar);
+    else if (it->type == IT_PARENTAL)
+    {
+        _snprintf(out, size - 1, "%s", ParentalGet()->on ? L("Activado") : L("Desactivado"));
+        out[size - 1] = 0;
+    }
+    else if (it->type == IT_BACKUP)
+    {
+        BackupInfo bi;
+        char d[24];
+        BackupGetInfo(&bi);
+        out[0] = 0;
+        if (BackupState(NULL, NULL, NULL, 0) == BK_WORKING) _snprintf(out, size - 1, "Copiando" UI_CH_ELLIPSIS);
+        else if (bi.latest[0]) { bk_date(bi.latest, d, sizeof(d), 1); _snprintf(out, size - 1, "%s  " UI_CH_MIDDOT "  %s", d, BackupDrive(s_bkDrive)); }
+        out[size - 1] = 0;
+    }
     else if (it->type == IT_UPDATE)
     {
         char latest[32];
         const int st = UpdateCheckState(latest, sizeof(latest)), inst = UpdateInstallState(NULL, 0);
         if (inst == 2) _snprintf(out, size - 1, "Instalada: reinicia");
         else if (inst == 1) _snprintf(out, size - 1, "Actualizando" UI_CH_ELLIPSIS);
-        else if (st == UPDATE_NEWER) _snprintf(out, size - 1, "v%s disponible", latest);
-        else if (st == UPDATE_UPTODATE) _snprintf(out, size - 1, "v%s  " UI_CH_MIDDOT "  al d\xC3\xAD" "a", H64_VERSION_STRING);
+        else if (st == UPDATE_NEWER) _snprintf(out, size - 1, L("v%s disponible"), latest);
+        else if (st == UPDATE_UPTODATE) _snprintf(out, size - 1, L("v%s  " UI_CH_MIDDOT "  al d\xC3\xAD" "a"), H64_VERSION_STRING);
         else if (st == UPDATE_CHECKING) _snprintf(out, size - 1, "Buscando" UI_CH_ELLIPSIS);
-        else _snprintf(out, size - 1, "v%s", H64_VERSION_STRING);
+        else _snprintf(out, size - 1, L("v%s"), H64_VERSION_STRING);
         out[size - 1] = 0;
     }
 }
 
 // The six squares, the chosen one's list in short on the right.
-static void draw_squares(void)
-{
-    const float sz = 196, gap = 22, x0 = (UI_WIDTH - (4 * sz + 3 * gap)) * 0.5f, y0 = 176;
-    int i;
-    UiText(UI_BOLD, 13, UI_WIDTH * 0.5f, 140, COL_DIM, "AJUSTES", UI_CENTER);
-    for (i = 0; i < GROUPS; i++)
-    {
-        const float x = x0 + (i % 4) * (sz + gap), y = y0 + (i / 4) * (sz + gap);
-        const int sel = i == s_group;
-        UiRect(x, y, sz, sz, s_groupCols[i]);
-        UiSetScale(x + sz * 0.5f, y + sz * 0.5f - 18, 3.0f);
-        LLIcon(s_groupIcons[i], x + sz * 0.5f, y + sz * 0.5f - 18, D3DCOLOR_ARGB(255, 255, 255, 255));
-        UiSetScale(0, 0, 1);
-        UiText(UI_BOLD, 19, x + sz * 0.5f, y + sz - 34, D3DCOLOR_ARGB(255, 255, 255, 255), s_groupNames[i], UI_CENTER);
-        if (sel) UiRoundRing(x - 6, y - 6, sz + 12, sz + 12, 2, 5, D3DCOLOR_ARGB(255, 255, 255, 255));
-    }
-    DrawFooter("A:Entrar|DPAD:Elegir|X:Informe a USB|B:Volver", NULL);
-}
-
 // ---- Comunidad's panels (LAIKA 64's Donate and community, the same links and QR codes) ----
 // A QR code: its rows of 0/1 on white (a quiet zone of two), `size` pixels square, top left at (x, y).
 static void comm_qr(const char *const *rows, int n, float x, float y, float size)
@@ -1745,7 +1745,7 @@ static void comm_draw(int id)
             UiRoundRect(PX, y, PW, 62, 14, UiAlpha(cols[k], 0.1f), UiAlpha(cols[k], 0.1f));
             UiRoundRing(PX, y, PW, 62, 14, 1.0f, UiAlpha(cols[k], 0.45f));
             UiText(UI_BOLD, 17, PX + 18, y + 20, COL_TEXT, names[k], UI_LEFT);
-            _snprintf(t, sizeof(t) - 1, "%d USD", usd[k]);
+            _snprintf(t, sizeof(t) - 1, L("%d USD"), usd[k]);
             t[sizeof(t) - 1] = 0;
             UiText(UI_BOLD, 17, PX + PW - 18, y + 20, cols[k], t, UI_RIGHT);
             UiText(UI_REGULAR, 11, PX + PW - 18, y + 40, COL_DIM, "al mes " UI_CH_MIDDOT " Patreon", UI_RIGHT);
@@ -1794,7 +1794,7 @@ static void comm_draw(int id)
         UiText(UI_BOLD, 13, PX + qs + 24, 324, col, wrap, UI_LEFT);
         if (s_coin == 5)
         {
-            _snprintf(t, sizeof(t) - 1, "Memo obligatorio: %s", DONATE_XRP_MEMO);
+            _snprintf(t, sizeof(t) - 1, L("Memo obligatorio: %s"), DONATE_XRP_MEMO);
             t[sizeof(t) - 1] = 0;
             UiText(UI_BOLD, 13, PX + qs + 24, 410, D3DCOLOR_ARGB(255, 247, 147, 26), t, UI_LEFT);
         }
@@ -1814,6 +1814,253 @@ static void comm_draw(int id)
     UiText(UI_REGULAR, 12, PX, 596, COL_DIM, "Los de brillo rosa son premium: se piden en Discord o Telegram.", UI_LEFT);
 }
 
+// ---- The backup's panel: what goes in (X / A marks), the drive (left / right), Guardar copia / Restaurar ----
+
+// "2026-12-07_2140" -> "7 dic 2026, 21:40" (short: "7 dic")
+static void bk_date(const char *name, char *out, int size, int shortForm)
+{
+    static const char *const months[12] = { "ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "sep", "oct", "nov", "dic" };
+    int y = 0, m = 0, d = 0, hm = 0;
+    if (sscanf(name, "%d-%d-%d_%d", &y, &m, &d, &hm) != 4 || m < 1 || m > 12) { strncpy(out, name, size - 1); out[size - 1] = 0; return; }
+    if (shortForm) _snprintf(out, size - 1, "%d %s", d, L(months[m - 1]));
+    else _snprintf(out, size - 1, "%d %s %d, %d:%02d", d, L(months[m - 1]), y, hm / 100, hm % 100);
+    out[size - 1] = 0;
+}
+
+static void bk_size(ULONGLONG n, char *out, int size)
+{
+    if (n >= (1ull << 30)) _snprintf(out, size - 1, L("%.1f GB"), n / 1073741824.0);
+    else if (n >= (1ull << 20)) _snprintf(out, size - 1, L("%.1f MB"), n / 1048576.0);
+    else _snprintf(out, size - 1, L("%u KB"), (unsigned)((n + 1023) >> 10));
+    out[size - 1] = 0;
+}
+
+static void bk_check(float x, float y, int on, int sel)
+{
+    const D3DCOLOR acc = AccentColor(255);
+    if (on) UiRoundRect(x, y - 11, 22, 22, 5, acc, acc);
+    else UiRoundRect(x, y - 11, 22, 22, 5, sel ? D3DCOLOR_ARGB(255, 90, 98, 120) : COL_BAR, sel ? D3DCOLOR_ARGB(255, 90, 98, 120) : COL_BAR);
+    if (on) { UiLine(x + 5, y, x + 9.5f, y + 5, 3, 0xFFFFFFFF); UiLine(x + 9.5f, y + 5, x + 17, y - 5, 3, 0xFFFFFFFF); }
+}
+
+static void bk_button(float x, float y, float w, const char *text, int sel, int primary)
+{
+    const D3DCOLOR acc = AccentColor(255);
+    if (sel) UiRoundRect(x - 4, y - 4, w + 8, 56, 14, 0xFFFFFFFF, 0xFFFFFFFF);
+    UiRoundRect(x, y, w, 48, 12, primary ? acc : COL_PANEL2, primary ? acc : COL_PANEL2);
+    UiText(UI_BOLD, 17, x + w * 0.5f, y + 24, primary ? 0xFFFFFFFF : COL_TEXT, text, UI_CENTER);
+}
+
+static void pr_toggle(float x, float y, int on)
+{
+    UiRoundRect(x, y - 12, 46, 24, 12, on ? AccentColor(255) : D3DCOLOR_ARGB(255, 70, 76, 96), on ? AccentColor(255) : D3DCOLOR_ARGB(255, 70, 76, 96));
+    UiCircle(on ? x + 34 : x + 12, y, 9, COL_TEXT);
+}
+
+static void parental_draw(void)
+{
+    static const char *const names[PR_COUNT] = { "Control parental", "PIN", "Pedir el PIN para jugar", "Pedir el PIN para abrir Ajustes",
+                                                 "Pedir el PIN para ver los ocultos", "Pedir el PIN para reiniciar" };
+    static const char *const plays[PLAY_PIN_COUNT] = { "Ning\xC3\xBAn juego", "Juegos bloqueados", "Todos los juegos" };
+    const ParentalCfg *c = ParentalGet();
+    char t[96];
+    int k;
+    ParentalLockIcon(PX + 28, 170, 30, AccentColor(255));
+    UiText(UI_BOLD, 24, PX + 72, 156, COL_TEXT, "Control parental", UI_LEFT);
+    _snprintf(t, sizeof(t) - 1, ParentalLockedCount() == 1 ? L("%d juego bloqueado  " UI_CH_MIDDOT "  Detalles (Y) " UI_CH_RCHEVRON " M\xC3\xA1s") :
+              L("%d juegos bloqueados  " UI_CH_MIDDOT "  Detalles (Y) " UI_CH_RCHEVRON " M\xC3\xA1s"), ParentalLockedCount());
+    t[sizeof(t) - 1] = 0;
+    UiText(UI_REGULAR, 14, PX + 72, 182, COL_DIM, t, UI_LEFT);
+    for (k = 0; k < PR_COUNT; k++)
+    {
+        const float y = 236 + k * 54;
+        const int sel = s_prFocus && s_prSel == k, dim = k > PR_PIN && !c->on;
+        if (sel) UiRoundRect(PX - 10, y - 24, PW + 20, 48, 10, COL_PANEL2, COL_PANEL2);
+        UiText(sel ? UI_BOLD : UI_REGULAR, 17, PX, y, dim ? COL_DIM : COL_TEXT, names[k], UI_LEFT);
+        switch (k)
+        {
+        case PR_ON: pr_toggle(PX + PW - 46, y, c->on); break;
+        case PR_PIN: UiText(UI_BOLD, 15, PX + PW, y, c->pin[0] ? COL_TEXT : COL_DIM, c->pin[0] ? UI_CH_BULLET UI_CH_BULLET UI_CH_BULLET UI_CH_BULLET "  cambiar" : "sin PIN", UI_RIGHT); break;
+        case PR_PLAY:
+            _snprintf(t, sizeof(t) - 1, UI_CH_LCHEVRON "  %s  " UI_CH_RCHEVRON, L(plays[c->play]));
+            t[sizeof(t) - 1] = 0;
+            UiText(UI_BOLD, 15, PX + PW, y, dim ? COL_DIM : AccentColor(255), t, UI_RIGHT);
+            break;
+        case PR_SETTINGS: pr_toggle(PX + PW - 46, y, c->settings); break;
+        case PR_HIDDEN: pr_toggle(PX + PW - 46, y, c->hidden); break;
+        case PR_EXIT: pr_toggle(PX + PW - 46, y, c->exit); break;
+        }
+    }
+    UiText(UI_REGULAR, 13, PX, 576, COL_DIM, "\xC2\xBFOlvidaste el PIN? Borra data\\parental.txt por FTP.", UI_LEFT);
+    if (!s_prFocus) UiText(UI_BOLD, 14, PX, 600, COL_DIM, "A para elegir", UI_LEFT);
+}
+
+static int parental_input(WORD b)
+{
+    ParentalCfg *c = ParentalGet();
+    const int dir = b & XINPUT_GAMEPAD_DPAD_RIGHT ? 1 : b & XINPUT_GAMEPAD_DPAD_LEFT ? -1 : (b & XINPUT_GAMEPAD_A) ? 1 : 0;
+    if (b & XINPUT_GAMEPAD_B) { s_prFocus = 0; return 0; }
+    if (b & XINPUT_GAMEPAD_DPAD_DOWN) { if (s_prSel + 1 < PR_COUNT) s_prSel++; }
+    if (b & XINPUT_GAMEPAD_DPAD_UP) { if (s_prSel > 0) s_prSel--; }
+    if (!dir) return 0;
+    switch (s_prSel)
+    {
+    case PR_ON:
+        // on: a PIN first (made now when there is none); off: the PIN
+        if (c->on) PinOpen(PA_OFF, NULL, 0);
+        else if (!c->pin[0]) PinNewOpen(1);
+        else { c->on = 1; ParentalSave(); Toast("Control parental activado"); }
+        break;
+    case PR_PIN: if (b & XINPUT_GAMEPAD_A) PinNewOpen(0); break;
+    case PR_PLAY: c->play = (c->play + dir + PLAY_PIN_COUNT) % PLAY_PIN_COUNT; ParentalSave(); break;
+    case PR_SETTINGS: c->settings = !c->settings; ParentalSave(); break;
+    case PR_HIDDEN: c->hidden = !c->hidden; ParentalSave(); break;
+    case PR_EXIT: c->exit = !c->exit; ParentalSave(); break;
+    }
+    return 0;
+}
+
+static void backup_draw(void)
+{
+    static const char *const names[BK_PARTS] = { "Ajustes y clima", "Biblioteca", "Actividad", "Portadas y fondos" };
+    static const char *const subs[BK_PARTS] = { "colores, vista, ciudades, FTP", "nombres, favoritos, partidas, ocultos, carpetas", "tiempo jugado por juego", "para no volver a bajarlas" };
+    BackupInfo bi;
+    ULONGLONG done = 0, total = 0;
+    char t[160], sz[32], why[96];
+    const int st = BackupState(&done, &total, why, sizeof(why));
+    int k;
+    float y;
+    if (!s_bkAsked) { s_bkAsked = 1; BackupMeasure(s_bkDrive); }
+    if (st == BK_SAVED && s_bkAsked == 1) { s_bkAsked = 2; BackupMeasure(s_bkDrive); }   // (the new copy the latest now)
+    if (st != BK_SAVED && s_bkAsked == 2) s_bkAsked = 1;
+    BackupGetInfo(&bi);
+    if (s_bkDrive >= bi.drives && bi.drives) s_bkDrive = 0;
+    sys_icon(UI_ICON_SAVE, PX + 30, 166, 2.0f, 1);
+    UiText(UI_BOLD, 24, PX + 72, 156, COL_TEXT, "Copia de seguridad", UI_LEFT);
+    if (bi.latest[0]) { bk_date(bi.latest, sz, sizeof(sz), 0); _snprintf(t, sizeof(t) - 1, L("\xC3\x9Altima: %s  " UI_CH_MIDDOT "  %s"), sz, BackupDrive(s_bkDrive)); }
+    else _snprintf(t, sizeof(t) - 1, bi.drives ? L("Sin copias en %s") : "Conecta una memoria USB", BackupDrive(s_bkDrive));
+    t[sizeof(t) - 1] = 0;
+    UiText(UI_REGULAR, 14, PX + 72, 182, COL_DIM, t, UI_LEFT);
+    if (st == BK_WORKING)
+    {
+        const float f = total ? (float)((double)done / total) : 0.0f;
+        UiText(UI_BOLD, 22, PX, 270, AccentColor(255), "Copiando" UI_CH_ELLIPSIS, UI_LEFT);
+        UiRoundRect(PX, 300, PW, 10, 5, COL_BAR, COL_BAR);
+        UiRoundRect(PX, 300, PW * (f > 1 ? 1 : f), 10, 5, AccentColor(255), AccentColor(255));
+        bk_size(done, sz, sizeof(sz));
+        UiText(UI_REGULAR, 13, PX, 330, COL_DIM, sz, UI_LEFT);
+        UiText(UI_REGULAR, 13, PX, 580, COL_DIM, "No apagues la consola ni quites la memoria", UI_LEFT);
+        return;
+    }
+    if (st == BK_RESTORED)
+    {
+        UiText(UI_BOLD, 22, PX, 270, COL_OK, "Copia lista para restaurar", UI_LEFT);
+        UiTextWrap(UI_REGULAR, 15, PW, 4, "Se pondr\xC3\xA1 en su sitio al reiniciar LAIKA Launch.", t, sizeof(t));
+        UiText(UI_REGULAR, 15, PX, 310, D3DCOLOR_ARGB(255, 205, 210, 222), t, UI_LEFT);
+        UiText(UI_BOLD, 15, PX, 580, AccentColor(255), "A para reiniciar LAIKA Launch", UI_LEFT);
+        return;
+    }
+    y = 236;
+    for (k = 0; k < BK_PARTS; k++)
+    {
+        const int sel = s_bkFocus && s_bkSel == k;
+        if (sel) UiRoundRect(PX - 10, y - 26, PW + 20, 52, 10, COL_PANEL2, COL_PANEL2);
+        bk_check(PX, y, (s_bkParts >> k) & 1, sel);
+        UiText(UI_BOLD, 17, PX + 36, y - 9, COL_TEXT, names[k], UI_LEFT);
+        UiText(UI_REGULAR, 13, PX + 36, y + 13, COL_DIM, subs[k], UI_LEFT);
+        if (bi.measured) { bk_size(bi.partBytes[k], sz, sizeof(sz)); UiText(UI_REGULAR, 14, PX + PW, y, COL_DIM, sz, UI_RIGHT); }
+        y += 58;
+    }
+    UiText(UI_REGULAR, 14, PX, 486, COL_DIM, "Guardar en", UI_LEFT);
+    {
+        const int sel = s_bkFocus && s_bkSel == BKS_DRIVE;
+        if (bi.drives)
+        {
+            bk_size(bi.freeBytes, sz, sizeof(sz));
+            _snprintf(t, sizeof(t) - 1, L(UI_CH_LCHEVRON "  %s (%s libres)  " UI_CH_RCHEVRON), BackupDrive(s_bkDrive), bi.measured ? sz : UI_CH_ELLIPSIS);
+        }
+        else _snprintf(t, sizeof(t) - 1, "ninguna unidad");
+        t[sizeof(t) - 1] = 0;
+        if (sel) UiRoundRect(PX + 96, 468, 262, 36, 18, 0xFFFFFFFF, 0xFFFFFFFF);
+        UiRoundRect(PX + 100, 470, 254, 32, 16, COL_PANEL2, COL_PANEL2);
+        UiText(UI_BOLD, 14, PX + 227, 486, COL_TEXT, t, UI_CENTER);
+    }
+    if (st == BK_SAVED) UiText(UI_BOLD, 14, PX + 372, 486, COL_OK, "Copia guardada", UI_LEFT);
+    else if (st == BK_FAILED) { _snprintf(t, sizeof(t) - 1, L("Error: %s"), why); t[sizeof(t) - 1] = 0; UiText(UI_BOLD, 13, PX + 372, 486, COL_RED, t, UI_LEFT); }
+    bk_button(PX, 530, 260, "Guardar copia", s_bkFocus && s_bkSel == BKS_SAVE, 1);
+    bk_button(PX + 284, 530, PW - 284, "Restaurar", s_bkFocus && s_bkSel == BKS_RESTORE, 0);
+    if (!s_bkFocus) UiText(UI_BOLD, 14, PX, 600, COL_DIM, "A para elegir", UI_LEFT);
+}
+
+// The restore's confirmation over the whole page.
+static void backup_confirm_draw(void)
+{
+    BackupInfo bi;
+    char t[96], d[48];
+    static const char *const names[3] = { "Ajustes y clima", "Biblioteca", "Actividad" };
+    int k, n = 0;
+    BackupGetInfo(&bi);
+    UiRect(0, 0, UI_WIDTH, UI_HEIGHT, D3DCOLOR_ARGB(170, 0, 0, 0));
+    UiRoundRect(340, 180, 600, 360, 20, AccentColor(255), AccentColor(255));
+    UiRoundRect(342, 182, 596, 356, 19, D3DCOLOR_ARGB(255, 30, 34, 48), D3DCOLOR_ARGB(255, 30, 34, 48));
+    bk_date(bi.latest, d, sizeof(d), 0);
+    _snprintf(t, sizeof(t) - 1, L("Restaurar la copia del %s"), d);
+    t[sizeof(t) - 1] = 0;
+    UiText(UI_BOLD, 22, 640, 226, COL_TEXT, t, UI_CENTER);
+    UiText(UI_REGULAR, 15, 640, 262, COL_DIM, "Se reemplaza lo de esta consola por lo de la copia.", UI_CENTER);
+    UiText(UI_REGULAR, 15, 640, 286, COL_DIM, "LAIKA Launch se reiniciar\xC3\xA1.", UI_CENTER);
+    for (k = 0; k < BK_PARTS; k++)
+        if (bi.latestParts & (1 << k))
+        {
+            bk_check(420, 334 + n * 32, 1, 0);
+            UiText(UI_REGULAR, 16, 454, 334 + n * 32, COL_TEXT, k < 3 ? names[k] : "Portadas y fondos", UI_LEFT);
+            n++;
+        }
+    bk_button(400, 470, 230, "A  Restaurar", 0, 1);
+    bk_button(650, 470, 230, "B  Cancelar", 0, 0);
+}
+
+// 12: the restore staged, LAUNCH to start again (without saving over it).
+static int backup_input(WORD b)
+{
+    BackupInfo bi;
+    const int st = BackupState(NULL, NULL, NULL, 0);
+    BackupGetInfo(&bi);
+    if (s_bkConfirm)
+    {
+        if (b & XINPUT_GAMEPAD_A) { s_bkConfirm = 0; BackupRestoreStart(s_bkDrive); }
+        if (b & XINPUT_GAMEPAD_B) s_bkConfirm = 0;
+        return 0;
+    }
+    if (st == BK_RESTORED) { if (b & XINPUT_GAMEPAD_A) return 12; if (b & XINPUT_GAMEPAD_B) s_bkFocus = 0; return 0; }
+    if (st == BK_WORKING) { if (b & (XINPUT_GAMEPAD_A | XINPUT_GAMEPAD_X)) Toast("Espera a que termine"); if (b & XINPUT_GAMEPAD_B) s_bkFocus = 0; return 0; }
+    if (b & XINPUT_GAMEPAD_B) { s_bkFocus = 0; return 0; }
+    if (b & XINPUT_GAMEPAD_DPAD_DOWN) { if (s_bkSel == BKS_SAVE) s_bkSel = BKS_SAVE; else if (s_bkSel < BKS_SAVE) s_bkSel++; }
+    if (b & XINPUT_GAMEPAD_DPAD_UP) { if (s_bkSel == BKS_RESTORE) s_bkSel = BKS_DRIVE; else if (s_bkSel > 0) s_bkSel--; }
+    if (s_bkSel == BKS_SAVE && (b & XINPUT_GAMEPAD_DPAD_RIGHT)) s_bkSel = BKS_RESTORE;
+    else if (s_bkSel == BKS_RESTORE && (b & XINPUT_GAMEPAD_DPAD_LEFT)) s_bkSel = BKS_SAVE;
+    else if (s_bkSel == BKS_DRIVE && (b & (XINPUT_GAMEPAD_DPAD_LEFT | XINPUT_GAMEPAD_DPAD_RIGHT)) && bi.drives > 1)
+    {
+        s_bkDrive = (s_bkDrive + (b & XINPUT_GAMEPAD_DPAD_RIGHT ? 1 : bi.drives - 1)) % bi.drives;
+        BackupStateClear();
+        BackupMeasure(s_bkDrive);
+    }
+    if (s_bkSel < BKS_DRIVE && (b & (XINPUT_GAMEPAD_A | XINPUT_GAMEPAD_X))) s_bkParts ^= 1 << s_bkSel;
+    if (!(b & XINPUT_GAMEPAD_A)) return 0;
+    if (s_bkSel == BKS_SAVE)
+    {
+        if (!bi.drives) Toast("Conecta una memoria USB");
+        else if (!s_bkParts) Toast("Marca algo para guardar");
+        else BackupSaveStart(s_bkDrive, s_bkParts, s_bkFlush);
+    }
+    else if (s_bkSel == BKS_RESTORE)
+    {
+        if (!bi.latest[0]) Toast("No hay copias en esta unidad");
+        else s_bkConfirm = 1;
+    }
+    return 0;
+}
+
 // ---- The updater's panel: this version, GitHub's latest, the download and what A does ----
 static void update_draw(void)
 {
@@ -1823,7 +2070,7 @@ static void update_draw(void)
     D3DCOLOR col = COL_DIM;
     sys_icon(UI_ICON_LOAD, PX + 34, 186, 2.2f, 1);
     UiText(UI_BOLD, 24, PX + 82, 176, COL_TEXT, "LAIKA Launch", UI_LEFT);
-    _snprintf(t, sizeof(t) - 1, "Versi\xC3\xB3n instalada: %s", H64_VERSION_STRING);
+    _snprintf(t, sizeof(t) - 1, L("Versi\xC3\xB3n instalada: %s"), H64_VERSION_STRING);
     t[sizeof(t) - 1] = 0;
     UiText(UI_REGULAR, 14, PX + 82, 202, COL_DIM, t, UI_LEFT);
     if (inst == 1)
@@ -1831,18 +2078,18 @@ static void update_draw(void)
         unsigned got = 0, total = 0;
         const int phase = UpdateInstallProgress(&got, &total);
         const float f = total ? (float)got / total : 0.0f;
-        _snprintf(t, sizeof(t) - 1, "%s", phase == UPDATE_PHASE_DOWNLOAD ? "Bajando la versi\xC3\xB3n nueva" UI_CH_ELLIPSIS : phase == UPDATE_PHASE_INSTALL ? "Instalando" UI_CH_ELLIPSIS : "Preparando" UI_CH_ELLIPSIS);
+        _snprintf(t, sizeof(t) - 1, "%s", phase == UPDATE_PHASE_DOWNLOAD ? L("Bajando la versi\xC3\xB3n nueva" UI_CH_ELLIPSIS) : phase == UPDATE_PHASE_INSTALL ? L("Instalando" UI_CH_ELLIPSIS) : L("Preparando" UI_CH_ELLIPSIS));
         t[sizeof(t) - 1] = 0;
         UiText(UI_BOLD, 22, PX, 270, AccentColor(255), t, UI_LEFT);
         UiRoundRect(PX, 300, PW, 10, 5, COL_BAR, COL_BAR);
         UiRoundRect(PX, 300, (PW) * f, 10, 5, AccentColor(255), AccentColor(255));
-        if (total) { _snprintf(t, sizeof(t) - 1, "%u / %u KB", got >> 10, total >> 10); t[sizeof(t) - 1] = 0; UiText(UI_REGULAR, 13, PX, 330, COL_DIM, t, UI_LEFT); }
+        if (total) { _snprintf(t, sizeof(t) - 1, L("%u / %u KB"), got >> 10, total >> 10); t[sizeof(t) - 1] = 0; UiText(UI_REGULAR, 13, PX, 330, COL_DIM, t, UI_LEFT); }
         UiText(UI_REGULAR, 13, PX, 580, COL_DIM, "No apagues la consola", UI_LEFT);
         return;
     }
     if (inst == 2) { line = "Versi\xC3\xB3n nueva instalada"; action = "A para reiniciar LAIKA Launch"; col = COL_OK; }
-    else if (inst == -1) { _snprintf(t, sizeof(t) - 1, "No se pudo actualizar (%s)", why); t[sizeof(t) - 1] = 0; line = t; action = "A para intentarlo de nuevo"; col = COL_RED; }
-    else if (st == UPDATE_NEWER) { _snprintf(t, sizeof(t) - 1, "Versi\xC3\xB3n %s disponible", latest); t[sizeof(t) - 1] = 0; line = t; action = "A para actualizar"; col = AccentColor(255); }
+    else if (inst == -1) { _snprintf(t, sizeof(t) - 1, L("No se pudo actualizar (%s)"), why); t[sizeof(t) - 1] = 0; line = t; action = "A para intentarlo de nuevo"; col = COL_RED; }
+    else if (st == UPDATE_NEWER) { _snprintf(t, sizeof(t) - 1, L("Versi\xC3\xB3n %s disponible"), latest); t[sizeof(t) - 1] = 0; line = t; action = "A para actualizar"; col = AccentColor(255); }
     else if (st == UPDATE_UPTODATE) { line = "Tienes la \xC3\xBAltima versi\xC3\xB3n"; action = "A para buscar de nuevo"; col = COL_OK; }
     else if (st == UPDATE_CHECKING) { line = "Buscando en GitHub" UI_CH_ELLIPSIS; col = COL_DIM; }
     else if (st == UPDATE_FAILED) { line = "No se pudo consultar GitHub"; action = "A para intentarlo de nuevo"; col = COL_RED; }
@@ -1857,125 +2104,701 @@ static void update_draw(void)
 }
 
 // Inside a square: its list on the left (the advanced ones under their header when shown), the chosen one on the right.
-static void draw_inside(void)
+// ---- LAIKA 64's look: the selection's pulse, glow and bar, its switches, bars and arrows ----
+static float sel_pulse(void) { return 0.25f + 0.75f * (0.5f + 0.5f * sinf(UiTime() * 4.0f)); }
+static D3DCOLOR sel_hi(float a) { return (AccentColor(255) & 0x00FFFFFF) | ((D3DCOLOR)(int)(a < 0 ? 0 : a > 255 ? 255 : a) << 24); }
+static D3DCOLOR sel_lo(float a)
 {
-    const float lx = 48, lw = 576, top = 140, rowH = 44, bottom = 604;
-    const int visible = (int)((bottom - top) / rowH);
-    float target, y;
-    int i;
-    char value[160], fit[160], wrap[600];
-    items_build();
-    if (s_rowSel >= s_itemCount) s_rowSel = s_itemCount ? s_itemCount - 1 : 0;
-    target = (float)(s_rowSel > visible - 2 ? s_rowSel - (visible - 2) : 0);
-    if (target > s_itemCount - visible) target = (float)(s_itemCount - visible > 0 ? s_itemCount - visible : 0);
-    s_paneScroll += (target - s_paneScroll) * 0.3f;
-    UiPanel(lx, 124, lw, 488, 14);
-    UiClip(lx, 128, lw, 480);
-    for (i = 0; i < s_itemCount; i++)
+    const D3DCOLOR c = AccentColor(255);
+    return D3DCOLOR_ARGB((int)(a < 0 ? 0 : a > 255 ? 255 : a), ((c >> 16) & 255) * 3 / 4, ((c >> 8) & 255) * 5 / 6, (c & 255) * 15 / 16);
+}
+static D3DCOLOR shade(D3DCOLOR c, float k, int a)
+{
+    int r = (int)(((c >> 16) & 255) * k), g = (int)(((c >> 8) & 255) * k), b = (int)((c & 255) * k);
+    return D3DCOLOR_ARGB(a < 0 ? 0 : a > 255 ? 255 : a, r > 255 ? 255 : r, g > 255 ? 255 : g, b > 255 ? 255 : b);
+}
+static D3DCOLOR light(D3DCOLOR c, float t, int a)
+{
+    int r = (c >> 16) & 255, g = (c >> 8) & 255, b = c & 255;
+    return D3DCOLOR_ARGB(a, r + (int)((255 - r) * t), g + (int)((255 - g) * t), b + (int)((255 - b) * t));
+}
+static void sel_glow(float x, float y, float w, float h, float r, float a)
+{
+    UiShadow(x - 2, y - 2, w + 4, h + 4, r + 2, 34, sel_lo(150 * a));
+    UiShadow(x, y, w, h, r, 14, sel_lo(150 * a));
+}
+static void sel_bar(float x, float y, float w, float h)
+{
+    const float a = sel_pulse();
+    sel_glow(x, y, w, h, 12, a);
+    UiRoundRect(x, y, w, h, 12, sel_lo(60), sel_lo(38));
+    UiRoundRing(x, y, w, h, 12, 2.0f, sel_hi(255 * a));
+}
+// a small solid triangle: dir 1 right, 3 left
+static void tri(float cx, float cy, float s, int dir, D3DCOLOR c)
+{
+    if (dir == 1) UiStrip(cx - s * 0.4f, cy - s * 0.5f, cy + s * 0.5f, cx + s * 0.5f, cy, cy, c, c);
+    else UiStrip(cx - s * 0.5f, cy, cy, cx + s * 0.4f, cy - s * 0.5f, cy + s * 0.5f, c, c);
+}
+static void draw_switch(float right, float cy, int on, int sel)
+{
+    const float w = 46, h = 24, x = right - w, y = cy - h * 0.5f, r = h * 0.5f;
+    if (on) UiRoundRect(x, y, w, h, r, sel_hi(255), sel_lo(255));
+    else UiRoundRect(x, y, w, h, r, D3DCOLOR_ARGB(40, 255, 255, 255), D3DCOLOR_ARGB(25, 255, 255, 255));
+    UiRoundRing(x, y, w, h, r, 1.5f, on ? sel_hi(255) : D3DCOLOR_ARGB(sel ? 230 : 150, 255, 255, 255));
+    UiCircle(on ? x + w - r : x + r, cy, r - 4, D3DCOLOR_ARGB(255, 255, 255, 255));
+}
+static void draw_bar(float right, float cy, float level, const char *text, int sel)
+{
+    const float bw = 150;
+    float tw, bx;
+    if (level < 0) level = 0;
+    if (level > 1) level = 1;
+    tw = UiText(sel ? UI_BOLD : UI_REGULAR, 21, right, cy, sel ? COL_TEXT : COL_DIM, text, UI_RIGHT);
+    bx = right - tw - 14 - bw;
+    UiRoundRect(bx, cy - 4, bw, 8, 4, D3DCOLOR_ARGB(50, 255, 255, 255), D3DCOLOR_ARGB(35, 255, 255, 255));
+    UiRoundRect(bx, cy - 4, bw * level, 8, 4, sel_hi(255), sel_lo(255));
+    UiCircle(bx + bw * level, cy, sel ? 8.0f : 6.0f, D3DCOLOR_ARGB(255, 255, 255, 255));
+}
+// "< value >": the value between two small triangles (a colour: its swatch before the value)
+static void draw_arrows(float right, float cy, const char *text, int swatch, int sel)
+{
+    char fit[96];
+    float vw;
+    const D3DCOLOR tc = sel ? COL_TEXT : COL_DIM, ac = sel ? COL_TEXT : D3DCOLOR_ARGB(255, 112, 116, 132);
+    tri(right - 6, cy, 9, 1, ac);
+    if (swatch > 0)
     {
-        const SetItem *it = &s_items[i];
-        const int sel = i == s_rowSel;
-        int swatch;
-        y = top + (i - s_paneScroll) * rowH;
-        if (y < top - rowH || y > bottom) continue;
-        if (sel) DrawSelectRow(lx + 12, y, lw - 24, rowH - 4);
-        if (it->type == -2)
+        int r, g, b;
+        FxPaletteRgb(swatch, &r, &g, &b);
+        UiCircle(right - 34, cy, 10, D3DCOLOR_ARGB(255, r, g, b));
+        UiRoundRing(right - 45, cy - 11, 22, 22, 11, 1.5f, D3DCOLOR_ARGB(200, 255, 255, 255));
+        vw = 22;
+    }
+    else
+    {
+        UiTextFit(sel ? UI_BOLD : UI_REGULAR, 21, 330, text, fit, sizeof(fit));
+        vw = UiText(sel ? UI_BOLD : UI_REGULAR, 21, right - 22, cy, tc, fit, UI_RIGHT);
+    }
+    tri(right - 36 - vw, cy, 9, 3, ac);
+}
+static void clock_draw(void)
+{
+    SYSTEMTIME t;
+    char buf[16];
+    GetLocalTime(&t);
+    _snprintf(buf, sizeof(buf) - 1, "%d:%02d", t.wHour, t.wMinute);
+    buf[sizeof(buf) - 1] = 0;
+    UiText(UI_REGULAR, 34, UI_WIDTH - 34, 38, UiAlpha(COL_TEXT, 0.85f), buf, UI_RIGHT);
+}
+static float ease_out(float t) { t = t < 0 ? 0 : t > 1 ? 1 : t; return 1 - (1 - t) * (1 - t) * (1 - t); }
+
+// What each section holds now (under its tile and its page's name).
+static void tile_sub(int sec, char *out, int size)
+{
+    char a[64], b[64];
+    int sw;
+    out[0] = 0;
+    switch (sec)
+    {
+    case 0:
+        SettingsRowValue(ROW_HOMESTYLE, a, sizeof(a), &sw);
+        SettingsRowValue(ROW_LANG, b, sizeof(b), &sw);
+        _snprintf(out, size - 1, L("Inicio %s  " UI_CH_MIDDOT "  %s"), a, b);
+        break;
+    case 1:
+        if (g_settings.wallOn && UiWallpaperCount()) _snprintf(out, size - 1, "%s", L("Fondos de pantalla"));
+        else { SettingsRowValue(ROW_FX, a, sizeof(a), &sw); _snprintf(out, size - 1, "%s", a); }
+        break;
+    case 2:
+        if (g_settings.musicMode == XB_MUSIC_OFF) _snprintf(out, size - 1, "%s", L("M\xC3\xBAsica apagada"));
+        else { SettingsRowValue(ROW_MUSICORDER, a, sizeof(a), &sw); _snprintf(out, size - 1, L("M\xC3\xBAsica: %s"), a); }
+        break;
+    case 3: SettingsRowValue(ROW_NAMELANG, a, sizeof(a), &sw); _snprintf(out, size - 1, L("Nombres: %s"), a); break;
+    case 4:
+    {
+        AccountInfo acc;
+        AccountGet(&acc);
+        _snprintf(out, size - 1, "%s", acc.linked ? acc.name : L("Sin cuenta vinculada"));
+        break;
+    }
+    case 5:
+    {
+        float cpu = 0, gpu = 0, mem = 0;
+        if (UiTemperatures(1, &cpu, &gpu, &mem) && cpu > 0)
+            _snprintf(out, size - 1, "CPU %d %s  " UI_CH_MIDDOT "  GPU %d %s", temp_shown(cpu), g_settings.tempUnit ? "F" : "C", temp_shown(gpu), g_settings.tempUnit ? "F" : "C");
+        else _snprintf(out, size - 1, "%s", L("FTP, ventiladores y m\xC3\xA1s"));
+        break;
+    }
+    case 6: _snprintf(out, size - 1, "%s", L("Discord  " UI_CH_MIDDOT "  Patreon")); break;
+    default: _snprintf(out, size - 1, "%s", L("Clima  " UI_CH_MIDDOT "  Buscar  " UI_CH_MIDDOT "  Archivos")); break;
+    }
+    out[size - 1] = 0;
+}
+
+// ---- Fondos > Fondos de pantalla: LAIKA 64's wallpaper page (its rows on the left, the preview and the layouts on
+// the right); the pictures in game:\wallpapers and its folders ----
+enum { WR_PIC = 0, WR_FIT, WR_SECS, WR_TRANS, WR_ORDER, WR_DIM, WR_RESET, WR_COUNT };
+static const char *const s_fitNames[UI_FIT_COUNT] = { "Llenar", "Ajustar", "Estirar", "Centrar", "Mosaico" };
+static const char *const s_transNames[UI_TRANS_COUNT] = { "Fundido", "Deslizar", "Zoom", "Barrido", "Persianas", "Al azar" };
+static const int s_wallSecsList[] = { 0, 10, 30, 60, 300, 600 };
+
+static void wall_input(WORD b)
+{
+    Settings *s = &g_settings;
+    const int dir = (b & XINPUT_GAMEPAD_DPAD_RIGHT) ? 1 : (b & XINPUT_GAMEPAD_DPAD_LEFT) ? -1 : 0, a = (b & XINPUT_GAMEPAD_A) != 0;
+    int k, cur = 0;
+    if (b & XINPUT_GAMEPAD_B) { s_wallPage = 0; return; }
+    if ((b & XINPUT_GAMEPAD_DPAD_DOWN) && s_wallSel + 1 < WR_COUNT) s_wallSel++;
+    if ((b & XINPUT_GAMEPAD_DPAD_UP) && s_wallSel > 0) s_wallSel--;
+    if (!dir && !a) return;
+    switch (s_wallSel)
+    {
+    case WR_PIC:
+    {
+        // no, then each picture
+        const int n = UiWallpaperCount(), states = n + 1;
+        int at = s->wallOn ? UiWallpaperFind(s->wallFile) + 1 : 0;
+        if (s->wallOn && at <= 0) at = 1;
+        at = (at + (dir ? dir : 1) + states) % states;
+        s->wallOn = at > 0;
+        if (at) { strncpy(s->wallFile, UiWallpaperName(at - 1), sizeof(s->wallFile) - 1); s->wallFile[sizeof(s->wallFile) - 1] = 0; }
+        if (!n) Toast("Copia tus im\xC3\xA1genes en la carpeta wallpapers de LAIKA Launch");
+        break;
+    }
+    case WR_FIT: s->wallFit = (s->wallFit + (dir ? dir : 1) + UI_FIT_COUNT) % UI_FIT_COUNT; break;
+    case WR_SECS:
+    {
+        const int n = sizeof(s_wallSecsList) / sizeof(s_wallSecsList[0]);
+        for (k = 0; k < n; k++)
+            if (s_wallSecsList[k] <= s->wallSecs) cur = k;
+        s->wallSecs = s_wallSecsList[(cur + (dir ? dir : 1) + n) % n];
+        break;
+    }
+    case WR_TRANS: s->wallTrans = (s->wallTrans + (dir ? dir : 1) + UI_TRANS_COUNT) % UI_TRANS_COUNT; break;
+    case WR_ORDER: s->wallShuffle = !s->wallShuffle; break;
+    case WR_DIM:
+        if (!dir) return;
+        s->wallDim += dir * 10;
+        if (s->wallDim < 0) s->wallDim = 0;
+        if (s->wallDim > 80) s->wallDim = 80;
+        break;
+    case WR_RESET:
+        if (!a) return;
+        s->wallFit = UI_FIT_FILL;
+        s->wallSecs = 30;
+        s->wallTrans = UI_TRANS_FADE;
+        s->wallShuffle = 0;
+        s->wallDim = 40;
+        break;
+    }
+    SettingsApply(s);
+}
+
+static void wall_row(float x, float w, float y, const char *label, const char *value, int sel)
+{
+    if (sel) sel_bar(x + 28, y, w - 56, 44);
+    UiText(UI_BOLD, 20, x + 44, y + 22, sel ? COL_TEXT : COL_DIM, label, UI_LEFT);
+    if (value && value[0]) draw_arrows(x + w - 44, y + 22, value, 0, sel);
+}
+
+static void wall_draw(void)
+{
+    const Settings *s = &g_settings;
+    const float x = 24, y = 20, w = 1232, h = 680, foot = 78, lw = 600;
+    const float px = x + lw + 10, pw = w - lw - 54, ph = pw * UI_HEIGHT / UI_WIDTH, py = y + 96;
+    float ry = y + 96;
+    char buf[160];
+    int i;
+    for (i = 1; i <= 12; i++)
+    {
+        const float f = 1.0f - i / 13.0f;
+        UiRoundRing(x - i, y - i, w + i * 2, h + i * 2, 22 + i, 1.5f, sel_hi(70 * 0.6f * f * f));
+    }
+    UiPanel(x, y, w, h, 22);
+    UiText(UI_BOLD, 30, x + 40, y + 48, COL_TEXT, "Fondos de pantalla", UI_LEFT);
+    if (s->wallOn && UiWallpaperCount()) UiTextFit(UI_REGULAR, 20, 300, s->wallFile, buf, sizeof(buf));
+    else _snprintf(buf, sizeof(buf) - 1, "%s", L("No"));
+    buf[sizeof(buf) - 1] = 0;
+    wall_row(x, lw, ry, L("Fondo de pantalla"), buf, s_wallSel == WR_PIC);
+    ry += 50;
+    wall_row(x, lw, ry, L("Ajuste"), L(s_fitNames[s->wallFit]), s_wallSel == WR_FIT);
+    ry += 50;
+    if (s->wallSecs <= 0) _snprintf(buf, sizeof(buf) - 1, "%s", L("Nunca"));
+    else if (s->wallSecs < 60) _snprintf(buf, sizeof(buf) - 1, "%d s", s->wallSecs);
+    else _snprintf(buf, sizeof(buf) - 1, "%d min", s->wallSecs / 60);
+    buf[sizeof(buf) - 1] = 0;
+    wall_row(x, lw, ry, L("Cambiar cada"), buf, s_wallSel == WR_SECS);
+    ry += 50;
+    wall_row(x, lw, ry, L("Transici\xC3\xB3n"), L(s_transNames[s->wallTrans]), s_wallSel == WR_TRANS);
+    ry += 50;
+    wall_row(x, lw, ry, L("Orden"), s->wallShuffle ? L("Aleatorio") : L("Por nombre"), s_wallSel == WR_ORDER);
+    ry += 50;
+    if (s_wallSel == WR_DIM) sel_bar(x + 28, ry, lw - 56, 44);
+    UiText(UI_BOLD, 20, x + 44, ry + 22, s_wallSel == WR_DIM ? COL_TEXT : COL_DIM, "Oscurecer", UI_LEFT);
+    _snprintf(buf, sizeof(buf) - 1, "%d %%", s->wallDim);
+    buf[sizeof(buf) - 1] = 0;
+    draw_bar(x + lw - 44, ry + 22, s->wallDim / 80.0f, buf, s_wallSel == WR_DIM);
+    ry += 76;
+    {
+        const float bw = UiTextWidth(UI_BOLD, 20, L("Restablecer")) + 60, bx = x + (lw - bw) * 0.5f;
+        if (s_wallSel == WR_RESET) sel_bar(bx, ry, bw, 40);
+        else UiRoundRing(bx, ry, bw, 40, 12, 1.0f, D3DCOLOR_ARGB(26, 255, 255, 255));
+        UiText(UI_BOLD, 20, x + lw * 0.5f, ry + 20, s_wallSel == WR_RESET ? COL_TEXT : COL_DIM, "Restablecer", UI_CENTER);
+    }
+    // the preview and the layouts
+    UiRect(x + lw - 8, y + 90, 1, h - foot - 110, D3DCOLOR_ARGB(26, 255, 255, 255));
+    UiText(UI_BOLD, 20, px, py - 22, COL_DIM, "Vista previa", UI_LEFT);
+    UiRoundRect(px, py, pw, ph, 8, D3DCOLOR_ARGB(255, 16, 17, 23), D3DCOLOR_ARGB(255, 10, 11, 15));
+    if (!s->wallOn || !UiWallpaperPreview(px, py, pw, ph))
+    {
+        char wrap[400];
+        const char *say = UiWallpaperCount() ? L("Elige una imagen en Fondo de pantalla para verla aqu\xC3\xAD y detr\xC3\xA1s de los men\xC3\xBAs.")
+                                             : L("Copia tus im\xC3\xA1genes (JPG, PNG o BMP) en la carpeta wallpapers de LAIKA Launch, por FTP o con Archivos.");
+        const int lines = UiTextWrap(UI_REGULAR, 19, pw - 60, 3, say, wrap, sizeof(wrap));
+        UiText(UI_REGULAR, 19, px + pw * 0.5f, py + ph * 0.5f - (lines - 1) * 12, COL_DIM, wrap, UI_CENTER);
+    }
+    UiRoundRing(px, py, pw, ph, 8, 1.0f, D3DCOLOR_ARGB(26, 255, 255, 255));
+    {
+        const float tw = (pw - 4 * 14) / 5, th = tw * UI_HEIGHT / UI_WIDTH, ty = py + ph + 26;
+        for (i = 0; i < UI_FIT_COUNT; i++)
         {
-            UiText(UI_BOLD, 16, lx + 56, y + (rowH - 4) / 2, AccentColor(255), item_name(it), UI_LEFT);
-            UiText(UI_BOLD, 18, lx + lw - 30, y + (rowH - 4) / 2, AccentColor(255), s_adv ? "-" : UI_CH_RCHEVRON, UI_RIGHT);
-            continue;
-        }
-        LLIconCol(item_icon(it), lx + 36, y + (rowH - 4) / 2, sel);
-        UiTextFit(sel ? UI_BOLD : UI_REGULAR, 16, 300, item_name(it), fit, sizeof(fit));
-        UiText(sel ? UI_BOLD : UI_REGULAR, 16, lx + 60, y + (rowH - 4) / 2, COL_TEXT, fit, UI_LEFT);
-        item_value(it, value, sizeof(value), &swatch);
-        if (swatch > 0)
-        {
-            int r, g, bl;
-            FxPaletteRgb(swatch, &r, &g, &bl);
-            UiRoundRect(lx + lw - 70, y + (rowH - 4) / 2 - 10, 34, 20, 6, D3DCOLOR_ARGB(255, r, g, bl), D3DCOLOR_ARGB(255, r, g, bl));
-        }
-        else if (value[0])
-        {
-            UiTextFit(UI_BOLD, 15, 200, value, fit, sizeof(fit));
-            UiText(UI_BOLD, 15, lx + lw - 36, y + (rowH - 4) / 2, sel ? COL_TEXT : COL_DIM, fit, UI_RIGHT);
-        }
-        else if (it->type == IT_ACT || it->type == IT_INFO) UiText(UI_BOLD, 18, lx + lw - 30, y + (rowH - 4) / 2, COL_DIM, UI_CH_RCHEVRON, UI_RIGHT);
-        if (sel && (it->type == IT_ROW || it->type == IT_FAN))
-        {
-            UiText(UI_BOLD, 18, lx + lw - 248, y + (rowH - 4) / 2, AccentColor(255), UI_CH_LCHEVRON, UI_CENTER);
-            UiText(UI_BOLD, 18, lx + lw - 24, y + (rowH - 4) / 2, AccentColor(255), UI_CH_RCHEVRON, UI_CENTER);
+            const float tx = px + i * (tw + 14);
+            UiRoundRect(tx, ty, tw, th, 6, D3DCOLOR_ARGB(255, 20, 22, 30), D3DCOLOR_ARGB(255, 14, 15, 21));
+            if (!UiWallpaperThumb(tx, ty, tw, th, i)) UiRect(tx + tw * 0.2f, ty + th * 0.2f, tw * 0.6f, th * 0.6f, D3DCOLOR_ARGB(150, 120, 130, 160));
+            if (i == s->wallFit)
+            {
+                if (s_wallSel == WR_FIT) { sel_glow(tx - 3, ty - 3, tw + 6, th + 6, 8, sel_pulse()); UiRoundRing(tx - 3, ty - 3, tw + 6, th + 6, 8, 2.5f, sel_hi(255)); }
+                else UiRoundRing(tx - 3, ty - 3, tw + 6, th + 6, 8, 2.0f, COL_TEXT);
+            }
+            else UiRoundRing(tx, ty, tw, th, 6, 1.0f, D3DCOLOR_ARGB(26, 255, 255, 255));
+            UiText(i == s->wallFit ? UI_BOLD : UI_REGULAR, 16, tx + tw * 0.5f, ty + th + 18, i == s->wallFit ? COL_TEXT : COL_DIM, s_fitNames[i], UI_CENTER);
         }
     }
-    UiClip(0, 0, 0, 0);
-    // the right: the chosen one explained (a setting: its value big and what it does; a tool: what it opens; a fact: itself)
-    UiPanel(644, 124, 588, 488, 14);
+    DrawFooter("A:Elegir|DPAD:Cambiar|B:Volver", NULL);
+}
+
+// ---- Input ----
+static int is_panel(const SetItem *it)
+{
+    return it->type == IT_INFO || it->type == IT_COMM || it->type == IT_UPDATE || it->type == IT_BACKUP || it->type == IT_PARENTAL;
+}
+
+static int update_action(void)
+{
+    char latest[32];
+    const int st = UpdateCheckState(latest, sizeof(latest)), inst = UpdateInstallState(NULL, 0);
+    if (inst == 2) return 11;
+    if (inst != 1)
+    {
+        if (st == UPDATE_NEWER) UpdateInstallStart(latest);
+        else if (st != UPDATE_CHECKING) UpdateCheckStart(H64_VERSION_STRING);
+    }
+    return 0;
+}
+
+int SystemScreenInput(WORD b)
+{
+    if (SettingsKeyboardBusy()) return 0;
+    if (s_wallPage) { wall_input(b); return 0; }
+    if (!s_focus)
+    {
+        // the tiles: four by two, the updates card under them
+        if (b & XINPUT_GAMEPAD_X) write_report();
+        if (b & XINPUT_GAMEPAD_B) return 1;
+        if (s_tile < SECS)
+        {
+            if ((b & XINPUT_GAMEPAD_DPAD_RIGHT) && s_tile % 4 < 3) s_tile++;
+            if ((b & XINPUT_GAMEPAD_DPAD_LEFT) && s_tile % 4 > 0) s_tile--;
+            if (b & XINPUT_GAMEPAD_DPAD_DOWN) s_tile = s_tile < 4 ? s_tile + 4 : SECS;
+            if ((b & XINPUT_GAMEPAD_DPAD_UP) && s_tile >= 4) s_tile -= 4;
+        }
+        else if (b & XINPUT_GAMEPAD_DPAD_UP) s_tile = s_group >= 4 ? s_group : 4;
+        if (b & XINPUT_GAMEPAD_A)
+        {
+            if (s_tile >= SECS) return update_action();
+            s_group = s_tile;
+            s_focus = 1;
+            s_rowSel = 0;
+            s_detail = 0;
+            s_pageAt = UiTime();
+            items_build();
+        }
+        return 0;
+    }
+    items_build();
+    if (s_prWant && !PinActive()) { s_prWant = 0; if (ParentalPanelTake()) { s_prFocus = 1; s_prSel = 0; s_detail = 1; } }
+    if (s_prFocus)
+    {
+        if (s_rowSel < s_itemCount && s_items[s_rowSel].type == IT_PARENTAL)
+        {
+            const int r = parental_input(b);
+            if (!s_prFocus) s_detail = 0;
+            return r;
+        }
+        s_prFocus = 0;
+    }
+    if (s_bkFocus || s_bkConfirm)
+    {
+        if (s_rowSel < s_itemCount && s_items[s_rowSel].type == IT_BACKUP)
+        {
+            const int r = backup_input(b);
+            if (!s_bkFocus && !s_bkConfirm) s_detail = 0;
+            return r;
+        }
+        s_bkFocus = s_bkConfirm = 0;
+    }
+    if (s_detail && s_rowSel < s_itemCount)
+    {
+        // a panel open: B closes it; A what it does (a fact's page, an update), the donation's ways with left and right
+        const SetItem *it = &s_items[s_rowSel];
+        if (b & XINPUT_GAMEPAD_B) { s_detail = 0; return 0; }
+        if (it->type == IT_COMM && it->id == COMM_DONATE && (b & (XINPUT_GAMEPAD_DPAD_LEFT | XINPUT_GAMEPAD_DPAD_RIGHT)))
+            s_coin = (s_coin + ((b & XINPUT_GAMEPAD_DPAD_RIGHT) ? 1 : 5)) % 6;
+        if (b & XINPUT_GAMEPAD_A)
+        {
+            if (it->type == IT_INFO) return section_action(it->id);
+            if (it->type == IT_UPDATE) return update_action();
+        }
+        return 0;
+    }
+    if (b & XINPUT_GAMEPAD_B) { s_focus = 0; s_tile = s_group; s_openAt = UiTime(); return 0; }
+    if (b & (XINPUT_GAMEPAD_LEFT_SHOULDER | XINPUT_GAMEPAD_RIGHT_SHOULDER))
+    {
+        s_group = (s_group + ((b & XINPUT_GAMEPAD_RIGHT_SHOULDER) ? 1 : SECS - 1)) % SECS;
+        s_rowSel = 0;
+        s_pageAt = UiTime();
+        items_build();
+        return 0;
+    }
+    if ((b & XINPUT_GAMEPAD_DPAD_DOWN) && s_rowSel + 1 < s_itemCount) s_rowSel++;
+    if ((b & XINPUT_GAMEPAD_DPAD_UP) && s_rowSel > 0) s_rowSel--;
     if (s_rowSel < s_itemCount)
     {
         const SetItem *it = &s_items[s_rowSel];
-        int swatch;
-        if (it->type == IT_INFO) { draw_section_details(it->id); }
-        else if (it->type == IT_COMM) comm_draw(it->id);
-        else if (it->type == IT_UPDATE) update_draw();
-        else if (it->type == IT_FAN)
+        const int dir = b & XINPUT_GAMEPAD_DPAD_RIGHT ? 1 : b & XINPUT_GAMEPAD_DPAD_LEFT ? -1 : (b & XINPUT_GAMEPAD_A) ? 1 : 0;
+        if (it->type == IT_ROW && it->id == ROW_FTPPORT && (b & XINPUT_GAMEPAD_A)) SettingsRowChange(it->id, 2);
+        else if (it->type == IT_ROW && dir) SettingsRowChange(it->id, dir);
+        else if (it->type == IT_FAN && dir) FanRowChange(it->id, dir);
+        else if (b & XINPUT_GAMEPAD_A)
         {
-            // the temperatures and their graph over what the row does
-            static const char *const names[3] = { "CPU", "GPU", "RAM" };
-            float v[3];
-            int hot;
-            FanTemps(v);
-            for (i = 0; i < 3; i++)
+            if (it->type == IT_ACT)
             {
-                const float cw = (PW - 32) / 3, x = PX + i * (cw + 16);
-                UiRoundRect(x, 150, cw, 68, UiPanelRadius(14), COL_PANEL2, COL_PANEL2);
-                UiText(UI_BOLD, 12, x + 16, 168, COL_DIM, names[i], UI_LEFT);
-                if (v[i] > 0) _snprintf(value, sizeof(value) - 1, "%d %s", temp_shown(v[i]), g_settings.tempUnit ? "F" : "C");
-                else strcpy(value, "-");
-                value[sizeof(value) - 1] = 0;
-                UiText(UI_BOLD, 24, x + 16, 198, temp_col(v[i]), value, UI_LEFT);
+                if (it->id == 13 || it->id == 14) { OnlineOpenAccount(it->id == 14); return 4; }
+                return it->id;
             }
-            FanGraphDraw(PX, 232, PW, 90);
-            UiText(UI_REGULAR, 12, PX + 12, 246, COL_DIM, FanStatusLine(&hot), UI_LEFT);
-            UiText(UI_BOLD, 20, PX, 360, COL_TEXT, FanRowName(it->id), UI_LEFT);
-            UiTextWrap(UI_REGULAR, 15, PW, 4, FanRowHelp(it->id), wrap, sizeof(wrap));
-            UiText(UI_REGULAR, 15, PX, 396, D3DCOLOR_ARGB(255, 205, 210, 222), wrap, UI_LEFT);
-        }
-        else
-        {
-            const char *help = it->type == IT_ROW ? SettingsRowHelp(it->id) : it->type == IT_ACT ? act_desc(it->id) :
-                               "Para quien quiere afinar: resoluci\xC3\xB3n, bordes, opacidad, letra, colores y velocidad del fondo, ventiladores a mano, plugins.";
-            sys_icon(item_icon(it), PX + 34, 186, 2.2f, 1);
-            UiTextFit(UI_BOLD, 24, PW - 90, item_name(it), fit, sizeof(fit));
-            UiText(UI_BOLD, 24, PX + 82, 186, COL_TEXT, fit, UI_LEFT);
-            item_value(it, value, sizeof(value), &swatch);
-            if (swatch > 0)
+            if (it->type == IT_WALL) { s_wallPage = 1; s_wallSel = 0; UiWallpaperRescan(); return 0; }
+            if (is_panel(it)) s_detail = 1;
+            if (it->type == IT_PARENTAL)
             {
-                int r, g, bl;
-                FxPaletteRgb(swatch, &r, &g, &bl);
-                UiRoundRect(PX, 240, 120, 44, 10, D3DCOLOR_ARGB(255, r, g, bl), D3DCOLOR_ARGB(255, r, g, bl));
+                // on and Ajustes not behind the PIN: the PIN to come in
+                const ParentalCfg *c = ParentalGet();
+                if (c->on && !c->settings) { s_prWant = 1; s_detail = 0; PinOpen(PA_PANEL, NULL, 0); }
+                else { s_prFocus = 1; s_prSel = 0; }
             }
-            else if (value[0])
+            else if (it->type == IT_BACKUP)
             {
-                UiTextFit(UI_BOLD, 30, PW, value, fit, sizeof(fit));
-                UiText(UI_BOLD, 30, PX, 262, AccentColor(255), fit, UI_LEFT);
+                if (BackupState(NULL, NULL, NULL, 0) == BK_RESTORED) return 12;
+                s_bkFocus = 1;
+                s_bkSel = BKS_SAVE;
+                BackupMeasure(s_bkDrive);
             }
-            UiTextWrap(UI_REGULAR, 16, PW, 6, help, wrap, sizeof(wrap));
-            UiText(UI_REGULAR, 16, PX, value[0] || swatch > 0 ? 320 : 250, D3DCOLOR_ARGB(255, 205, 210, 222), wrap, UI_LEFT);
-            UiText(UI_BOLD, 14, PX, 580, COL_DIM, it->type == IT_ROW ? UI_CH_LCHEVRON " " UI_CH_RCHEVRON "  para cambiar" : "A para abrir", UI_LEFT);
         }
     }
-    DrawFooter("DPAD:Elegir y cambiar|A:Abrir|LB/RB:Otro grupo|B:Volver a los cuadrados", NULL);
+    if (b & XINPUT_GAMEPAD_X) write_report();
+    return 0;
+}
+
+// ---- Drawing ----
+static void draw_tiles(void)
+{
+    const int cols = 4;
+    const float gap = 8, th = 160, y0 = 130, tw = 232;
+    float ly, t;
+    char sub[96], fit[96];
+    int i;
+    if (UiTime() - s_lastDraw > 0.25f) s_openAt = UiTime();   // shown again after a while: it opens
+    s_lastDraw = UiTime();
+    t = UiTime() - s_openAt;
+    {
+        const float e = ease_out(t / 0.38f);
+        DrawBrand((UI_WIDTH - 320) * 0.5f, 30 - (1 - e) * 24, 320, 80);
+    }
+    clock_draw();
+    for (i = 0; i < SECS; i++)
+    {
+        const float x = (UI_WIDTH - (cols * tw + (cols - 1) * gap)) * 0.5f + (i % cols) * (tw + gap), e = ease_out((t - 0.08f - 0.055f * i) / 0.38f);
+        float y = y0 + (i / cols) * (th + gap);
+        if (e <= 0) continue;
+        y += (1 - e) * 40;
+        UiSetScale(x + tw * 0.5f, y + th * 0.5f, 0.82f + 0.18f * e);
+        UiPanel(x, y, tw, th, 12);
+        UiSetScale(0, 0, 1);
+    }
+    if (s_tile < SECS)
+    {
+        // the chosen tile: the selection's colour, its section's own moving background inside, darker under its name
+        const float e = ease_out((t - 0.08f - 0.055f * s_tile) / 0.38f), r = UiPanelRadius(12), p = sel_pulse();
+        float x = (UI_WIDTH - (cols * tw + (cols - 1) * gap)) * 0.5f + (s_tile % cols) * (tw + gap) - 6, y = y0 + (s_tile / cols) * (th + gap) - 6;
+        float w = tw + 12, h = th + 12;
+        GlideRect(0x96, &x, &y, &w, &h);
+        y += (1 - e) * 40;
+        if (e > 0)
+        {
+            sel_glow(x - 4, y - 4, w + 8, h + 8, 16, p * e);
+            UiRoundRect(x, y, w, h, r, sel_hi((200 + 40 * p) * e), sel_lo((200 + 40 * p) * e));
+            if (e >= 1) LLTileFx(s_secs[s_tile].icon, x, y, w, h, sel_hi(255), UiTime());
+            UiRoundRect(x, y + h - 56, w, 56, r, D3DCOLOR_ARGB(0, 8, 10, 20), D3DCOLOR_ARGB((int)(150 * e), 8, 10, 20));
+            UiRoundRing(x, y, w, h, r, 2.0f, light(sel_hi(255), 0.45f, (int)(255 * e)));
+        }
+    }
+    for (i = 0; i < SECS; i++)
+    {
+        const int sel = i == s_tile;
+        const float e = ease_out((t - 0.08f - 0.055f * i) / 0.38f);
+        float x = (UI_WIDTH - (cols * tw + (cols - 1) * gap)) * 0.5f + (i % cols) * (tw + gap), y = y0 + (i / cols) * (th + gap), w = tw, h = th, cx, iy, beat;
+        const D3DCOLOR tc = sec_colour(i), col = UiAlpha(sel ? COL_TEXT : UiAlpha(COL_TEXT, 0.8f), e);
+        if (e <= 0) continue;
+        if (sel) { x -= 6; y -= 6; w += 12; h += 12; }
+        y += (1 - e) * 40;
+        cx = x + w * 0.5f;
+        iy = y + h * 0.38f;
+        beat = sel ? 1.0f + 0.1f * sinf(UiTime() * 4.5f) : 1.0f;
+        UiCircle(cx, iy, 34 * beat * (0.82f + 0.18f * e), sel ? D3DCOLOR_ARGB((int)(150 * e), 10, 12, 24) : D3DCOLOR_ARGB((int)(22 * e), 255, 255, 255));
+        if (!sel) UiRoundRect(x + 18, y + h - 3, w - 36, 2, 1, shade(tc, 1, (int)(110 * e)), shade(tc, 1, (int)(110 * e)));
+        UiSetScale(cx, iy, 2.6f * beat * (0.82f + 0.18f * e));
+        LLIcon(s_secs[i].icon, cx, iy, sel ? light(LLIconColour(s_secs[i].icon, tc), 0.45f, (int)(255 * e)) : LLIconColour(s_secs[i].icon, col));
+        UiSetScale(0, 0, 1);
+        UiText(sel ? UI_BOLD : UI_REGULAR, 20, cx, y + h - 40, col, s_secs[i].name, UI_CENTER);
+        tile_sub(i, sub, sizeof(sub));
+        UiTextFit(UI_REGULAR, 14, w - 24, sub, fit, sizeof(fit));
+        if (i == 4 && fit[0])
+        {
+            AccountInfo acc;
+            AccountGet(&acc);
+            if (acc.linked) UiCircle(cx - UiTextWidth(UI_REGULAR, 14, fit) * 0.5f - 9, y + h - 17, 4, UiAlpha(D3DCOLOR_ARGB(255, 80, 210, 120), e));
+        }
+        UiText(UI_REGULAR, 14, cx, y + h - 17, UiAlpha(sel ? D3DCOLOR_ARGB(255, 235, 235, 245) : D3DCOLOR_ARGB(255, 112, 116, 132), e), fit, UI_CENTER);
+    }
+    // under the tiles: LAIKA Launch's updates (as LAIKA 64's card), then what the chosen tile holds
+    ly = y0 + 2 * th + gap + 40;
+    {
+        char latest[32], text[96];
+        const int st = UpdateCheckState(latest, sizeof(latest)), fresh = st == UPDATE_NEWER, sel = s_tile >= SECS;
+        const D3DCOLOR uc = fresh ? D3DCOLOR_ARGB(255, 240, 190, 70) : D3DCOLOR_ARGB(255, 80, 210, 120);
+        const float cw = 620, cx0 = (UI_WIDTH - cw) * 0.5f;
+        if (sel) UiShadow(cx0 - 4, ly - 4, cw + 8, 70, 20, 18, shade(uc, 1, 110));
+        UiRoundRect(cx0, ly, cw, 62, 16, shade(uc, 1, sel ? 60 : 26), shade(uc, 1, sel ? 40 : 18));
+        UiRoundRing(cx0, ly, cw, 62, 16, sel ? 2.0f : 1.0f, shade(uc, 1, sel ? 255 : 110));
+        UiCircle(cx0 + 34, ly + 31, 18, shade(uc, 1, 60));
+        if (fresh) { tri(cx0 + 34, ly + 31, 12, 1, uc); }
+        else { UiLine(cx0 + 26, ly + 31, cx0 + 32, ly + 38, 3, uc); UiLine(cx0 + 32, ly + 38, cx0 + 43, ly + 24, 3, uc); }
+        if (fresh) _snprintf(text, sizeof(text) - 1, L("LAIKA Launch %s disponible"), latest);
+        else if (st == UPDATE_CHECKING) _snprintf(text, sizeof(text) - 1, "%s", L("Buscando actualizaciones" UI_CH_ELLIPSIS));
+        else _snprintf(text, sizeof(text) - 1, "%s", L("LAIKA Launch est\xC3\xA1 al d\xC3\xAD" "a"));
+        text[sizeof(text) - 1] = 0;
+        UiText(UI_BOLD, 18, cx0 + 66, ly + 21, COL_TEXT, text, UI_LEFT);
+        UiText(UI_REGULAR, 14, cx0 + 66, ly + 43, COL_DIM, "LAIKA Launch v" H64_VERSION_STRING, UI_LEFT);
+        UiRoundRect(cx0 + cw - 196, ly + 17, 180, 28, 14, D3DCOLOR_ARGB(sel ? 50 : 18, 255, 255, 255), D3DCOLOR_ARGB(sel ? 50 : 18, 255, 255, 255));
+        UiText(UI_BOLD, 14, cx0 + cw - 106, ly + 31, sel ? COL_TEXT : COL_DIM, fresh ? "Instalar" : "Buscar de nuevo", UI_CENTER);
+    }
+    if (s_tile < SECS)
+    {
+        char wrap[300];
+        UiTextWrap(UI_REGULAR, 19, UI_WIDTH - 320, 2, L(s_secs[s_tile].desc), wrap, sizeof(wrap));
+        UiText(UI_REGULAR, 19, UI_WIDTH * 0.5f, ly + 92, sel_hi(255), wrap, UI_CENTER);
+    }
+    DrawFooter("A:Elegir|X:Informe a USB|B:Volver", NULL);
+}
+
+static const char *item_help(const SetItem *it)
+{
+    switch (it->type)
+    {
+    case IT_ROW: return SettingsRowHelp(it->id);
+    case IT_FAN: return FanRowHelp(it->id);
+    case IT_ACT:
+        if (it->id == 13) return "Tu cuenta de LAIKA 64 en LAUNCH: vincularla, tus n\xC3\xBAmeros de LAIKA Online o desvincularla.";
+        if (it->id == 14) return "Las copias de LAIKA 64 de la consola y sus perfiles: usar uno aqu\xC3\xAD, copiarlo o crear uno nuevo.";
+        return act_desc(it->id);
+    case IT_WALL: return "Tus im\xC3\xA1genes de la carpeta wallpapers detr\xC3\xA1s de los men\xC3\xBAs, como en LAIKA 64 (A para elegir).";
+    case IT_UPDATE: return "Busca la \xC3\xBAltima versi\xC3\xB3n de LAIKA Launch y la instala (A para abrir).";
+    case IT_BACKUP: return "Guarda en un USB tus ajustes, tu biblioteca y tus datos, o los restaura (A para abrir).";
+    case IT_PARENTAL: return "Un PIN para jugar a ciertos juegos o para entrar en Ajustes (A para abrir).";
+    case IT_COMM: return "La comunidad de LAIKA 64 y c\xC3\xB3mo apoyarla (A para abrir).";
+    case IT_INFO:
+        switch (it->id)
+        {
+        case SEC_STORAGE: return "El espacio de cada unidad de la consola (A para abrir).";
+        case SEC_NET: return "La conexi\xC3\xB3n de la consola: su IP, el tipo y la MAC (A para abrir).";
+        case SEC_CONSOLE: return "La placa, el kernel, la regi\xC3\xB3n y DashLaunch (A para abrir).";
+        case SEC_TIME: return "La fecha, la hora y cu\xC3\xA1nto lleva encendida la consola (A para abrir).";
+        case SEC_PLUGINS: return "DashLaunch y los plugins que tiene cargados (A para abrir).";
+        case SEC_REPORT: return "Guarda en un USB un informe con todo esto, para pedir ayuda (A para abrir).";
+        }
+    }
+    return "";
+}
+
+static void draw_page(void)
+{
+    const float sw = 320, rx = sw + 20, rw = UI_WIDTH - rx - 20, ry0 = 76, rowH = 44, descY = 560;
+    const D3DCOLOR sc = sec_colour(s_group);
+    const SetSec *sec = &s_secs[s_group];
+    const float pt = UiTime() - s_pageAt, eSide = ease_out(pt / 0.3f), eRows = ease_out((pt - 0.05f) / 0.34f);
+    char sub[96], fit[160], value[160];
+    int part, i, nparts;
+    items_build();
+    if (s_rowSel >= s_itemCount) s_rowSel = s_itemCount ? s_itemCount - 1 : 0;
+    part = s_itemCount ? s_itemPart[s_rowSel] : 0;
+    for (nparts = 0; nparts < PARTS_MAX && sec->parts[nparts].name; nparts++) {}
+    // the side bar: the logo, the section's card, its parts
+    UiSetShift(-60 * (1 - eSide), 0, eSide);
+    UiPanel(-30, -30, sw + 30, UI_HEIGHT + 60, 0);
+    DrawBrand(30, 18, sw - 60, 64);
+    UiShadow(22, 96, sw - 44, 88, 18, 20, shade(sc, 1, 50));
+    UiRoundRect(22, 96, sw - 44, 88, 18, shade(sc, 0.5f, 130), shade(sc, 0.3f, 110));
+    UiRoundRing(22, 96, sw - 44, 88, 18, 1.0f, light(sc, 0.4f, 90));
+    UiCircle(64, 140, 26, shade(sc, 1, 70));
+    UiSetScale(64, 140, 1.4f);
+    LLIcon(sec->icon, 64, 140, LLIconColour(sec->icon, light(sc, 0.55f, 255)));
+    UiSetScale(0, 0, 1);
+    UiText(UI_BOLD, 24, 104, 128, COL_TEXT, sec->name, UI_LEFT);
+    tile_sub(s_group, sub, sizeof(sub));
+    UiTextFit(UI_REGULAR, 14, sw - 150, sub, fit, sizeof(fit));
+    UiText(UI_REGULAR, 14, 104, 154, COL_DIM, fit, UI_LEFT);
+    for (i = 0; i < nparts; i++)
+    {
+        const float y = 204 + i * 64, cy = y + 28;
+        const int here = i == part;
+        int n = 0, k;
+        char t[32];
+        {
+            const float ei = ease_out((pt - 0.06f - 0.045f * i) / 0.28f);
+            UiSetShift(-40 * (1 - ei), 0, ei);
+        }
+        for (k = 0; k < s_itemCount; k++) n += s_itemPart[k] == i;
+        if (here) UiRoundRect(14, y, sw - 28, 56, 14, sel_lo(170), sel_lo(120));
+        if (here) UiCircle(44, cy, 16, D3DCOLOR_ARGB(140, 10, 12, 24));
+        LLIcon(sec->parts[i].icon, 44, cy, here ? light(LLIconColour(sec->parts[i].icon, sc), 0.35f, 255) : LLIconColour(sec->parts[i].icon, COL_DIM));
+        UiText(here ? UI_BOLD : UI_REGULAR, 20, 72, cy - 9, here ? COL_TEXT : COL_DIM, sec->parts[i].name, UI_LEFT);
+        _snprintf(t, sizeof(t) - 1, n == 1 ? L("1 opci\xC3\xB3n") : L("%d opciones"), n);
+        t[sizeof(t) - 1] = 0;
+        UiText(UI_REGULAR, 13, 72, cy + 13, here ? UiAlpha(COL_TEXT, 0.8f) : D3DCOLOR_ARGB(255, 112, 116, 132), t, UI_LEFT);
+    }
+    UiSetShift(0, 0, 1);
+    clock_draw();
+    UiSetShift(0, 36 * (1 - eRows), eRows);
+    UiPanel(rx, ry0 - 16, rw, descY - ry0 + 104, 16);
+    if (s_detail && s_rowSel < s_itemCount)
+    {
+        // the chosen option's own panel, over the options
+        const SetItem *it = &s_items[s_rowSel];
+        s_px = rx + 44;
+        s_pw = rw - 88;
+        if (it->type == IT_INFO) draw_section_details(it->id);
+        else if (it->type == IT_COMM) comm_draw(it->id);
+        else if (it->type == IT_UPDATE) update_draw();
+        else if (it->type == IT_BACKUP) backup_draw();
+        else if (it->type == IT_PARENTAL) parental_draw();
+        s_px = 664;
+        s_pw = 544;
+        UiSetShift(0, 0, 1);
+        if (s_bkConfirm) { backup_confirm_draw(); DrawFooter("A:Restaurar|B:Cancelar", NULL); return; }
+        if (s_bkFocus) { DrawFooter("A:Elegir|X:Marcar|DPAD:Mover / unidad|B:Volver", NULL); return; }
+        if (s_prFocus) { DrawFooter("A:Cambiar|DPAD:Elegir y cambiar|B:Volver", NULL); return; }
+        DrawFooter(it->type == IT_INFO || it->type == IT_UPDATE ? "A:Abrir|B:Volver" : "B:Volver", NULL);
+        return;
+    }
+    {
+        // every part under its name, scrolled to keep the chosen option (and its part's name) in view
+        int line[ITEMS_MAX * 2], lines = 0, selLine = 0, first = 0, k;
+        float y = ry0, hgt = 0;
+        const float avail = descY - ry0 - 6;
+        for (i = 0; i < s_itemCount; i++)
+        {
+            if (nparts > 1 && (i == 0 || s_itemPart[i] != s_itemPart[i - 1])) line[lines++] = -1 - s_itemPart[i];
+            if (i == s_rowSel) selLine = lines;
+            line[lines++] = i;
+        }
+        for (k = selLine; k >= 0; k--)
+        {
+            hgt += line[k] < 0 ? 34.0f : rowH;
+            if (hgt > avail) { first = k + 1; break; }
+        }
+        if (first > 0 && first <= selLine && line[first - 1] < 0) first--;
+        for (k = first; k < lines && y < ry0 + avail; k++)
+        {
+            {
+                const float ek = ease_out((pt - 0.1f - 0.03f * (k - first)) / 0.3f);
+                UiSetShift(30 * (1 - ek), 36 * (1 - eRows), eRows * ek);
+            }
+            if (line[k] < 0)
+            {
+                UiText(UI_BOLD, 16, rx + rw * 0.5f, y + 18, D3DCOLOR_ARGB(255, 112, 116, 132), sec->parts[-1 - line[k]].name, UI_CENTER);
+                UiRect(rx + 20, y + 33, rw - 40, 1, D3DCOLOR_ARGB(20, 255, 255, 255));
+                y += 34;
+                continue;
+            }
+            {
+                const SetItem *it = &s_items[line[k]];
+                const int sel = line[k] == s_rowSel;
+                const float cy = y + rowH * 0.5f, beat = sel ? 1.0f + 0.1f * sinf(UiTime() * 4.5f) : 1.0f;
+                const unsigned char icon = item_icon(it);
+                int swatch = -1, sw2;
+                float level, barF = -1;
+                if (sel) sel_bar(rx + 12, y + 2, rw - 24, rowH - 4);
+                UiCircle(rx + 42, cy, 15 * beat, sel ? D3DCOLOR_ARGB(150, 10, 12, 24) : D3DCOLOR_ARGB(20, 255, 255, 255));
+                UiSetScale(rx + 42, cy, beat);
+                LLIcon(icon, rx + 42, cy, sel ? light(LLIconColour(icon, sc), 0.35f, 255) : LLIconColour(icon, COL_DIM));
+                UiSetScale(0, 0, 1);
+                UiTextFit(sel ? UI_BOLD : UI_REGULAR, 21, rw - 470, item_name(it), fit, sizeof(fit));
+                UiText(sel ? UI_BOLD : UI_REGULAR, 21, rx + 70, cy, sel ? COL_TEXT : COL_DIM, fit, UI_LEFT);
+                value[0] = 0;
+                if (it->type == IT_ROW)
+                {
+                    SettingsRowValue(it->id, value, sizeof(value), &swatch);
+                    if ((sw2 = SettingsRowSwitch(it->id)) >= 0) draw_switch(rx + rw - 30, cy, sw2, sel);
+                    else if (SettingsRowBar(it->id, &level)) draw_bar(rx + rw - 30, cy, level, value, sel);
+                    else draw_arrows(rx + rw - 30, cy, value, swatch, sel);
+                }
+                else if (it->type == IT_FAN)
+                {
+                    FanRowValue(it->id, value, sizeof(value), &barF);
+                    if (barF >= 0) draw_bar(rx + rw - 30, cy, barF, value, sel);
+                    else draw_arrows(rx + rw - 30, cy, value, 0, sel);
+                }
+                else tri(rx + rw - 36, cy, 10, 1, sel ? COL_TEXT : D3DCOLOR_ARGB(255, 112, 116, 132));
+                y += rowH;
+            }
+        }
+    }
+    UiSetShift(0, 36 * (1 - eRows), eRows);
+    if (s_rowSel < s_itemCount)
+    {
+        // what the chosen option does, in a box with an "i"
+        char wrap[600];
+        const char *d = item_help(&s_items[s_rowSel]);
+        if (d && d[0])
+        {
+            UiRoundRect(rx + 16, descY + 2, rw - 32, 80, 14, D3DCOLOR_ARGB(14, 255, 255, 255), D3DCOLOR_ARGB(10, 255, 255, 255));
+            UiRoundRing(rx + 16, descY + 2, rw - 32, 80, 14, 1.0f, D3DCOLOR_ARGB(26, 255, 255, 255));
+            UiRoundRing(rx + 30, descY + 14, 22, 22, 11, 2.0f, light(sc, 0.45f, 255));
+            UiText(UI_BOLD, 14, rx + 41, descY + 25, light(sc, 0.45f, 255), "i", UI_CENTER);
+            UiTextWrap(UI_REGULAR, 18, rw - 100, 3, L(d), wrap, sizeof(wrap));
+            UiText(UI_REGULAR, 18, rx + 64, descY + 25, COL_TEXT, wrap, UI_LEFT);
+        }
+    }
+    UiSetShift(0, 0, 1);
+    {
+        const SetItem *it = s_rowSel < s_itemCount ? &s_items[s_rowSel] : NULL;
+        DrawFooter(it && (it->type == IT_ROW || it->type == IT_FAN) ? "DPAD:Cambiar|LB/RB:Otra secci\xC3\xB3n|B:Volver" : "A:Abrir|LB/RB:Otra secci\xC3\xB3n|B:Volver", NULL);
+    }
 }
 
 void SystemScreenDraw(void)
 {
-    if (s_focus)
-    {
-        char title[96];
-        _snprintf(title, sizeof(title) - 1, "Ajustes  " UI_CH_RCHEVRON "  %s", s_groupNames[s_group]);
-        title[sizeof(title) - 1] = 0;
-        UiText(UI_BOLD, 26, 48, 104, COL_TEXT, title, UI_LEFT);
-        draw_inside();
-    }
-    else draw_squares();
+    if (s_wallPage) wall_draw();
+    else if (s_focus) draw_page();
+    else draw_tiles();
 }

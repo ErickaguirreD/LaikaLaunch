@@ -1,6 +1,7 @@
 // LAIKA Launch - LAIKA 64's online avatars (see ll_avatars.h). The pictures are made into textures as first drawn
 // (on LLDevice(): UiDevice() is NULL outside UiBegin/UiEnd) and kept.
 #include "ll_avatars.h"
+#include "ll_account.h"
 
 #include <ctype.h>
 #include <math.h>
@@ -153,36 +154,55 @@ float LLPremiumTag(float x, float cy, float size)
     return pw;
 }
 
+// ---- The avatars to choose from, in tabs as LAIKA 64's picker (xb_menu.cpp online_pick_avatar): the animated sets
+// first, then the classic icons and the colour sets ----
+static const char *const s_tabNames[LL_AVATAR_TABS] = { "Animales", "Coches", "Espacio", "Gaming", "Caras", "ClÃ¡sicos", "Pixel", "Robots",
+                                                        "Personajes" };
+const char *LLAvatarTabName(int tab) { return tab >= 0 && tab < LL_AVATAR_TABS ? s_tabNames[tab] : ""; }
+int LLAvatarTabCount(int tab)
+{
+    if (tab < AVATAR3_SETS) return s_avatar3SetStart[tab + 1] - s_avatar3SetStart[tab];
+    if (tab == AVATAR3_SETS) return AVATAR_COUNT;
+    return tab < LL_AVATAR_TABS ? AVATAR2_PER_SET : 0;
+}
+int LLAvatarTabAt(int tab, int k)
+{
+    if (tab < AVATAR3_SETS) return AVATAR3_BASE + s_avatar3SetStart[tab] + k;
+    if (tab == AVATAR3_SETS) return k;
+    return AVATAR2_BASE + (tab - AVATAR3_SETS - 1) * AVATAR2_PER_SET + k;
+}
+int LLAvatarTabOf(int avatar, int *k)
+{
+    int t;
+    for (t = 0; t < LL_AVATAR_TABS; t++)
+    {
+        const int n = LLAvatarTabCount(t), first = LLAvatarTabAt(t, 0);
+        if (avatar >= first && avatar < first + n) { *k = avatar - first; return t; }
+    }
+    *k = 0;
+    return 0;
+}
+
 // ---- The console's own LAIKA 64 profile: <drive>:\config\online.txt (LAIKA 64's OnlineInit) ----
 int LLMyLaika(char *tag, int tagSize, int *avatar)
 {
-    static const char *const files[] = { "Hdd1:\\config\\online.txt", "Usb0:\\config\\online.txt", "Usb1:\\config\\online.txt",
-                                         "Usb2:\\config\\online.txt" };
     static char s_tag[32];
     static int s_avatar, s_ok;
     static DWORD s_at;
-    if (!s_at || GetTickCount() - s_at > 30000)
+    AccountInfo acc;
+    AccountGet(&acc);
+    if (acc.linked)
     {
-        int i;
+        strncpy(tag, acc.name, tagSize - 1);
+        tag[tagSize - 1] = 0;
+        *avatar = acc.avatar;
+        return 1;
+    }
+    // this console's LAIKA 64 profile (read again every half minute)
+    if (!s_at || GetTickCount() - s_at > 30000 || !s_ok)
+    {
         s_at = GetTickCount();
-        s_ok = 0;
-        for (i = 0; i < 4 && !s_ok; i++)
-        {
-            char line[160];
-            FILE *f = fopen(files[i], "r");
-            if (!f) continue;
-            s_tag[0] = 0;
-            s_avatar = 0;
-            while (fgets(line, sizeof(line), f))
-            {
-                // only these two (the file also holds the sign-in token: never read here)
-                line[strcspn(line, "\r\n")] = 0;
-                if (!strncmp(line, "gamertag=", 9)) { strncpy(s_tag, line + 9, sizeof(s_tag) - 1); s_tag[sizeof(s_tag) - 1] = 0; }
-                else if (!strncmp(line, "avatar=", 7)) s_avatar = atoi(line + 7);
-            }
-            fclose(f);
-            s_ok = s_tag[0] != 0;
-        }
+        s_ok = AccountLocal(s_tag, sizeof(s_tag), &s_avatar);
     }
     if (!s_ok) return 0;
     strncpy(tag, s_tag, tagSize - 1);
