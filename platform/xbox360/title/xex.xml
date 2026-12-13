@@ -2,4 +2,8 @@
 <!-- LAIKA Launch. Title ID "LLNC", its own. -->
 <xex>
   <titleid id="0x4C4C4E43"/>
+  <!-- XEX_PRIVILEGE_INSECURE_SOCKETS (bit 6): connections to servers that are not Xbox Live. Without it a Slim
+       that started straight into LAUNCH (no Aurora, whose Nova plugin lets every title through) timed out on
+       every TCP connection, its FTP server too, while its DNS still answered: "no internet" until Aurora ran once. -->
+  <privilege id="6"/>
 </xex>
