@@ -50,7 +50,7 @@ static void defaults(Settings *s)
     s->fanCpu = 65;
     s->fanGpu = 70;
     s->fanSafety = 1;
-    s->fanRestore = 1;
+    s->fanRestore = 0;   // manual speeds kept in the games (as FSD): set back to automatic there, a Slim user thought them ignored
     s->fanAtStart = 1;
     s->saverMinutes = 5;
     s->wallFit = UI_FIT_FILL;
@@ -114,7 +114,7 @@ void SettingsLoad(Settings *s)
         else if (!strcmp(line, "gamebg")) s->gameBg = v;
         else if (!strcmp(line, "extras")) s->extras = v;
         else if (!strcmp(line, "bgdim")) s->bgDim = v;
-        else if (!strcmp(line, "bgblur")) s->bgBlur = v;
+        else if (!strcmp(line, "bgblur")) s->bgBlur = 0;   // (the background is no longer blurred: the option is gone)
         else if (!strcmp(line, "kenburns")) s->kenBurns = v;
         else if (!strcmp(line, "bgcycle")) s->bgCycle = v;
         else if (!strcmp(line, "fxover")) s->fxOver = v;
@@ -144,7 +144,9 @@ void SettingsLoad(Settings *s)
         else if (!strcmp(line, "fancpu")) s->fanCpu = clampi(v, 45, 100);
         else if (!strcmp(line, "fangpu")) s->fanGpu = clampi(v, 45, 100);
         else if (!strcmp(line, "fansafety")) s->fanSafety = v ? 1 : 0;
-        else if (!strcmp(line, "fanrestore")) s->fanRestore = v ? 1 : 0;
+        // "fanrestore2": "fanrestore" (1, back to automatic, the default until 1.2) is left unread once - the speeds
+        // then kept in the games for everyone, as the new default (a Slim user found them dropped in every game)
+        else if (!strcmp(line, "fanrestore2")) s->fanRestore = v ? 1 : 0;
         else if (!strcmp(line, "fanatstart")) s->fanAtStart = v ? 1 : 0;
         else if (!strcmp(line, "saver")) s->saverMinutes = clampi(v, 0, 60);
         else if (!strcmp(line, "noticerooms")) s->noticeRooms = v ? 1 : 0;
@@ -156,6 +158,9 @@ void SettingsLoad(Settings *s)
         else if (!strcmp(line, "menustyle")) s->menuStyle = clampi(v, 0, MENUSTYLE_COUNT - 1);
         else if (!strcmp(line, "weatherchip")) s->weatherChip = v ? 1 : 0;
         else if (!strcmp(line, "homestyle")) s->homeStyle = clampi(v, 0, HOME_COUNT - 1);
+        else if (!strcmp(line, "homehide")) s->homeHide = clampi(v, 0, 0xFF);
+        else if (!strcmp(line, "starttab")) s->startTab = clampi(v, 0, 5);
+        else if (!strcmp(line, "tvnowarn")) s->tvNoWarn = v ? 1 : 0;
         else if (!strcmp(line, "lang")) s->lang = LangFromCode(eq);
         else if (!strcmp(line, "ftp")) s->ftpOn = v ? 1 : 0;
         else if (!strcmp(line, "ftpport")) s->ftpPort = clampi(v, 1, 65535);
@@ -255,7 +260,7 @@ void SettingsSave(const Settings *s)
                "coverregion=%d\nnamelang=%d\nnamesource=%d\nregionfallback=%d\ngamebg=%d\nextras=%d\n"
                "bgdim=%d\nbgblur=%d\nkenburns=%d\nbgcycle=%d\nfxover=%d\nbgtransition=%d\nbgfallback=%d\nview2=%d\nshowhidden=%d\n"
                "temps=%d\ntempwarn=%d\ndesctranslate=%d\ntempunit=%d\n"
-               "fanmode=%d\nfanprofile=%d\nfancpu=%d\nfangpu=%d\nfansafety=%d\nfanrestore=%d\nfanatstart=%d\nsaver=%d\n"
+               "fanmode=%d\nfanprofile=%d\nfancpu=%d\nfangpu=%d\nfansafety=%d\nfanrestore2=%d\nfanatstart=%d\nsaver=%d\n"
                "noticerooms=%d\nnoticegames=%d\nnoticeplayers=%d\ndiscaction=%d\nuires=%d\nuizoom=%d\nmenustyle=%d\nweatherchip=%d\nhomestyle=%d\nftp=%d\nftpport=%d\nftpuser=%s\nftppass=%s\n",
             s->bgEffect, s->fxColor[0], s->fxColor[1], s->fxColor[2], s->fxSpeed, s->musicMode, s->musicTrack, s->musicVolume, s->sfxOn,
             s->sfxVolume, s->sfxStyle, s->borderColor, s->borderWidth, s->borderOpacity, s->panelOpacity, s->panelColor, s->panelRound,
@@ -269,6 +274,7 @@ void SettingsSave(const Settings *s)
         int k;
         fprintf(f, "lang=%s\n", s->lang >= 0 ? LangCode(s->lang) : "auto");
         fprintf(f, "mediavolume=%d\ncontentlang=%d\nvideofit=%d\n", s->mediaVolume, s->contentLang, s->videoFit);
+        fprintf(f, "homehide=%d\nstarttab=%d\ntvnowarn=%d\n", s->homeHide, s->startTab, s->tvNoWarn);
         fprintf(f, "wall=%d\nwallfile=%s\nwallfit=%d\nwallsecs=%d\nwalltrans=%d\nwallshuffle=%d\nwalldim=%d\nmusicorder=%d\n", s->wallOn, s->wallFile,
                 s->wallFit, s->wallSecs, s->wallTrans, s->wallShuffle, s->wallDim, s->musicOrder);
         fprintf(f, "tabviews=");

@@ -73,6 +73,8 @@ unsigned UiFrameCount(void);
 // Rounded rectangle with a vertical gradient (top colour, bottom colour).
 void UiRoundRect(float x, float y, float w, float h, float r, D3DCOLOR top, D3DCOLOR bottom);
 void UiRect(float x, float y, float w, float h, D3DCOLOR color);
+// A rectangle shaded from `left` to `right` in one piece (strips side by side showed their seams as lines).
+void UiRectH(float x, float y, float w, float h, D3DCOLOR left, D3DCOLOR right);
 // The outline of a rounded rectangle, `thick` pixels inside its edge.
 void UiRoundRing(float x, float y, float w, float h, float r, float thick, D3DCOLOR color);
 // A soft shadow of a rounded rectangle, `blur` pixels wide.

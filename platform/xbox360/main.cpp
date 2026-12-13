@@ -72,6 +72,68 @@ extern "C" LONG __stdcall ObCreateSymbolicLink(void *link, void *device);
 extern "C" VOID __stdcall HalReturnToFirmware(DWORD routine);   // 1: HalRebootRoutine (the console restarted)
 struct KString { USHORT Length, MaximumLength; char *Buffer; };
 
+// A path of ours ("Usb0:\\Content\\...") as the device's: what XLaunchNewImage is given - our drive names go
+// with LAUNCH, and a GOD game is mounted after it has gone (it came back to the dashboard instead).
+static void device_path(const char *path, char *out, int size)
+{
+    static const char *const map[][2] = {
+        { "Hdd1:", "\\Device\\Harddisk0\\Partition1" }, { "Usb0:", "\\Device\\Mass0" },
+        { "Usb1:", "\\Device\\Mass1" }, { "Usb2:", "\\Device\\Mass2" }, { "Dvd:", "\\Device\\Cdrom0" },
+    };
+    int i;
+    for (i = 0; i < (int)(sizeof(map) / sizeof(map[0])); i++)
+    {
+        const size_t n = strlen(map[i][0]);
+        if (!_strnicmp(path, map[i][0], n))
+        {
+            _snprintf(out, size - 1, "%s%s", map[i][1], path + n);
+            out[size - 1] = 0;
+            return;
+        }
+    }
+    strncpy(out, path, size - 1);
+    out[size - 1] = 0;
+}
+
+extern "C" LONG __stdcall XexGetModuleHandle(PSZ name, PHANDLE handle);
+extern "C" LONG __stdcall XexGetProcedureAddress(HANDLE module, DWORD ordinal, PVOID *address);
+
+// A package (Games on Demand, Arcade, an installed title): an STFS file, "CON ", "LIVE" or "PIRS" at its start.
+int IsPackage(const char *path)
+{
+    char magic[4];
+    FILE *f = fopen(path, "rb");
+    int ok = f && fread(magic, 1, 4, f) == 4 && (!memcmp(magic, "CON ", 4) || !memcmp(magic, "LIVE", 4) || !memcmp(magic, "PIRS", 4));
+    if (f) fclose(f);
+    return ok;
+}
+
+// Starts a title: an .xex with XLaunchNewImage; a package through xam's XamContentLaunchImageFromFileInternal
+// (ordinal 599), which mounts it and starts the default.xex in it - XLaunchNewImage on a package went back to the
+// Xbox dashboard. A package is given the device's path (\Device\Mass0\...: our drive names go with LAUNCH); an
+// .xex its path as it is (as always). Returns only when the title did not start.
+void LaunchImage(const char *path)
+{
+    if (IsPackage(path))
+    {
+        char dev[300];
+        device_path(path, dev, sizeof(dev));
+        typedef DWORD (__stdcall *FromFile)(const char *package, const char *image, DWORD unknown);
+        HANDLE xam = NULL;
+        PVOID at = NULL;
+        if (XexGetModuleHandle("xam.xex", &xam) >= 0 && xam && XexGetProcedureAddress(xam, 599, &at) >= 0 && at)
+        {
+            H64_INFO("[launch] package %s", dev);
+            const DWORD r = ((FromFile)at)(dev, "default.xex", 0);
+            H64_ERROR("[launch] XamContentLaunchImageFromFileInternal returned %08X", r);
+        }
+        else H64_ERROR("[launch] xam has no XamContentLaunchImageFromFileInternal");
+        return;
+    }
+    XLaunchNewImage(path, 0);
+    H64_ERROR("[launch] XLaunchNewImage(%s) returned", path);
+}
+
 static void MountDrives(void)
 {
     static const char *const map[][2] = {
@@ -209,6 +271,7 @@ static CoverTex *cover_find(DWORD titleId)
 static void cover_forget(IDirect3DDevice9 *dev, DWORD titleId)
 {
     int i;
+    TexCoverChanged(titleId);
     for (i = 0; i < COVER_SLOTS; i++)
         if (s_cov[i].titleId == titleId)
         {
@@ -249,8 +312,13 @@ static void cover_ask(IDirect3DDevice9 *dev, DWORD tid)
     int slot = 0, j;
     for (j = 0; j < COVER_SLOTS && s_cov[j].titleId != tid; j++) {}
     if (j < COVER_SLOTS) return;
-    for (j = 1; j < COVER_SLOTS; j++)
-        if (s_cov[j].used < s_cov[slot].used) slot = j;
+    // a free slot first: asked within one frame (the boot's preload: every slot used then) the longest unused was always
+    // slot 0, each cover taking the last one's place - they came back to no slot, and were asked again on screen
+    for (j = 0; j < COVER_SLOTS && s_cov[j].titleId; j++) {}
+    if (j < COVER_SLOTS) slot = j;
+    else
+        for (j = 1; j < COVER_SLOTS; j++)
+            if (s_cov[j].used < s_cov[slot].used) slot = j;
     if (s_cov[slot].tex) UiImageRelease(dev, s_cov[slot].tex);
     memset(&s_cov[slot], 0, sizeof(s_cov[slot]));
     s_cov[slot].titleId = tid;
@@ -328,14 +396,22 @@ static float sel_near(int i)
     const float d = fabsf(i - s_pos);
     return d < 1 ? 1.0f - d : 0.0f;
 }
-// What is drawn next moved by (dx, dy) and faded by `fade` on top of the shift already set (the view's coming-in).
-static float s_shBaseX, s_shBaseY, s_shBaseA = 1.0f;
+// What is drawn next moved by (dx, dy) and faded by `fade` on top of the shift already set (the view's coming-in). A
+// stack: the home's style rising in (home_draw) holds one while its rows push their own.
+static float s_shBase[8][3];
+static int s_shDepth;
 static void shift_push(float dx, float dy, float fade)
 {
-    UiGetShift(&s_shBaseX, &s_shBaseY, &s_shBaseA);
-    UiSetShift(s_shBaseX + dx, s_shBaseY + dy, s_shBaseA * fade);
+    float *b = s_shBase[s_shDepth < 8 ? s_shDepth : 7];
+    UiGetShift(&b[0], &b[1], &b[2]);
+    if (s_shDepth < 8) s_shDepth++;
+    UiSetShift(b[0] + dx, b[1] + dy, b[2] * fade);
 }
-static void shift_pop(void) { UiSetShift(s_shBaseX, s_shBaseY, s_shBaseA); }
+static void shift_pop(void)
+{
+    if (s_shDepth > 0) s_shDepth--;
+    UiSetShift(s_shBase[s_shDepth][0], s_shBase[s_shDepth][1], s_shBase[s_shDepth][2]);
+}
 
 void DrawSelectRow(float x, float y, float w, float h)
 {
@@ -480,6 +556,8 @@ static int s_bgPending;          // a picture being downloaded for the cycle: it
 static float s_bgCycleAt;        // UiTime() the cycle last moved on
 #define BG_MEDIA_ID 0x01000000   // media job ids of the cycle's downloads (ll_gameopts.cpp hands them over)
 
+enum { BG_GRADIENT = BG_COUNT };   // shown only (not a game's choice): the cover's colours, for a game with no fan art
+
 static int bg_mode_of(const Game &g)
 {
     char file[128];
@@ -489,7 +567,7 @@ static int bg_mode_of(const Game &g)
     {
         BackgroundFile(g.titleId, file, sizeof(file));
         if (GetFileAttributesA(file) == 0xFFFFFFFF)
-            mode = g.bgMode == BG_PICTURE || g_settings.bgFallback ? BG_BLURRED : BG_EFFECT;
+            mode = g.bgMode == BG_PICTURE || g_settings.bgFallback ? BG_GRADIENT : BG_EFFECT;
     }
     return mode;
 }
@@ -542,7 +620,8 @@ static void bg_arrived(IDirect3DDevice9 *dev, const TexResult *r)
     if (!s_bgWait.titleId || r->titleId != s_bgWait.titleId || r->kind != s_bgWait.kind || r->index != s_bgWait.index) return;
     s_bgWait.titleId = 0;
     if (r->titleId != s_bgWantId) return;   // the selection moved on meanwhile
-    bg_show(r->titleId, r->kind == TEX_BLURRED ? BG_BLURRED : BG_PICTURE, r->index, TexCreate(dev, r), r->w, r->h);
+    bg_show(r->titleId, r->kind == TEX_BLURRED ? BG_BLURRED : r->kind == TEX_GRADIENT ? BG_GRADIENT : BG_PICTURE, r->index,
+            r->kind == TEX_GRADIENT ? UiImageCreate(dev, r->rgba, r->w, r->h) : TexCreate(dev, r), r->w, r->h);
 }
 
 // The cinema view's soft picture of the selected game's cover (TEX_CINEMA), for games without a picture of their own.
@@ -557,6 +636,35 @@ static void cine_arrived(IDirect3DDevice9 *dev, const TexResult *r)
     s_cine.at = UiTime();
 }
 
+// Mosaico's big card: the game's fan art as it is (TEX_FANART), whatever the background shows - with the animated
+// background (Fondo de cada juego: No) it showed the cover stretched, pixelated.
+static struct { DWORD titleId, asked, none; IDirect3DTexture9 *tex; int w, h; } s_art;
+static void art_want(DWORD titleId)
+{
+    char file[128];
+    if (!titleId || titleId == s_art.titleId || titleId == s_art.asked || titleId == s_art.none) return;
+    BackgroundFile(titleId, file, sizeof(file));
+    if (GetFileAttributesA(file) == 0xFFFFFFFF)
+    {
+        // none: the cover's colours (Si no tiene fanart: Degradado) or the cover itself; not looked for again each frame
+        if (g_settings.bgFallback) { s_art.asked = titleId; TexRequest(titleId, TEX_GRADIENT, 1, 0); }
+        else s_art.none = titleId;
+        return;
+    }
+    s_art.asked = titleId;
+    TexRequest(titleId, TEX_FANART, 0, 0);
+}
+static void art_arrived(IDirect3DDevice9 *dev, const TexResult *r)
+{
+    if (r->titleId != s_art.asked) return;
+    s_art.asked = 0;
+    if (s_art.tex) UiImageRelease(dev, s_art.tex);
+    s_art.tex = r->rgba ? UiImageCreate(dev, r->rgba, r->w, r->h) : NULL;
+    s_art.titleId = r->titleId;
+    s_art.w = r->w;
+    s_art.h = r->h;
+}
+
 // The loader's pictures made into textures: at most three a frame (LAIKA 64's rule: a page of them made at once was
 // a visible hitch); the rest come next frames.
 static void textures_take(IDirect3DDevice9 *dev)
@@ -567,6 +675,7 @@ static void textures_take(IDirect3DDevice9 *dev)
     {
         if (r.kind == TEX_COVER) cover_arrived(dev, &r);
         else if (r.kind == TEX_CINEMA) cine_arrived(dev, &r);
+        else if (r.kind == TEX_FANART || (r.kind == TEX_GRADIENT && r.index == 1)) art_arrived(dev, &r);   // (index 1: Mosaico's card)
         else bg_arrived(dev, &r);
         TexResultFree(&r);
         made++;
@@ -637,9 +746,9 @@ static void bg_update(const Game *g, int wanted)
     if (!tid || mode == BG_EFFECT) { s_bgWait.titleId = 0; bg_show(tid, BG_EFFECT, 0, NULL, 0, 0); return; }
     if (mode == BG_PICTURE) { bg_load_picture(tid, 0); return; }
     s_bgWait.titleId = tid;
-    s_bgWait.kind = TEX_BLURRED;
+    s_bgWait.kind = mode == BG_GRADIENT ? TEX_GRADIENT : TEX_BLURRED;
     s_bgWait.index = 0;
-    TexRequest(tid, TEX_BLURRED, 0, 0);
+    TexRequest(tid, s_bgWait.kind, 0, 0);
 }
 
 static void bg_draw_one(const GameBg *b, float alpha)
@@ -648,6 +757,7 @@ static void bg_draw_one(const GameBg *b, float alpha)
     if (!b->tex || alpha <= 0) return;
     col = D3DCOLOR_ARGB((int)(255 * alpha), 255, 255, 255);
     if (b->mode == BG_BLURRED) UiImage(b->tex, -40, -40, UI_WIDTH + 80, UI_HEIGHT + 80, 0, D3DCOLOR_ARGB((int)(255 * alpha), 200, 200, 200));
+    else if (b->mode == BG_GRADIENT) UiImage(b->tex, -60, -60, UI_WIDTH + 120, UI_HEIGHT + 120, 0, col);
     else if (g_settings.kenBurns)
     {
         // a slow pan and zoom (Ken Burns), never showing an edge
@@ -3754,15 +3864,33 @@ static void music_bars(void)
 // ---- START: configuraciones rápidas (the approved design B): the time and the console at a glance; four switches as
 // tiles; three bars; four choices; the actions in two rows (Ajustes and Archivos among them) ----
 enum { QUICK_SETTINGS = 0, QUICK_RELAUNCH, QUICK_REBOOT, QUICK_POWEROFF, QUICK_DASH, QUICK_COUNT };
-enum { QK_MUSIC = 0, QK_FTP, QK_DND, QK_BG, QK_FANS, QK_SETTINGS, QK_FILES, QK_POWERMENU, QK_COUNT };
+enum { QK_MUSIC = 0, QK_FTP, QK_DND, QK_UI, QK_FANS, QK_FILES, QK_SETTINGS, QK_POWERMENU, QK_COUNT };
+#define QK_ACTIONS QK_FILES   // the rows after the line: they open something
 // "Apagar o reiniciar…": its short list
 enum { QP_OFF = 0, QP_REBOOT, QP_RELAUNCH, QP_COUNT };
 static int s_quickOpen, s_quickSel, s_quickPower, s_quickPowerSel;
 static float s_quickAt;
-static const char *const s_quickNames[QK_COUNT] = { "M\xC3\xBAsica", "FTP", "No molestar", "Fondo", "Ventiladores", "Ajustes", "Archivos",
+static const char *const s_quickNames[QK_COUNT] = { "M\xC3\xBAsica", "FTP", "No molestar", "Interfaz", "Ventiladores", "Archivos", "Ajustes",
                                                     "Apagar o reiniciar" UI_CH_ELLIPSIS };
-static const unsigned char s_quickIcons[QK_COUNT] = { UI_ICON_MUSIC, UI_ICON_GLOBE, UI_ICON_CHAT, UI_ICON_TEXTURE, UI_ICON_SPEAKERS, UI_ICON_GEAR,
-                                                      UI_ICON_SAVE, UI_ICON_POWER };
+static const unsigned char s_quickIcons[QK_COUNT] = { UI_ICON_MUSIC, UI_ICON_GLOBE, UI_ICON_CHAT, UI_ICON_LAYOUT, UI_ICON_SPEAKERS, UI_ICON_SAVE,
+                                                      UI_ICON_GEAR, UI_ICON_POWER };
+
+// "Interfaz" (the approved design B1: in the panel's place, B back): the background, the games' background, and the
+// home's sections to show (one always stays). The settings are Ajustes' own (SettingsRow*).
+enum { QU_FX = 0, QU_WALL, QU_SPEED, QU_GAMEBG, QU_NOART, QU_DIM, QU_START, QU_HIDE0, QU_COUNT = QU_HIDE0 + 8 };   // (8: DOCK_COUNT)
+static int s_quickUi, s_quickUiSel;
+static float s_quickUiScroll;
+static const char *const s_quickUiNames[QU_HIDE0] = { "Fondo animado", "Fondo de pantalla", "Velocidad del fondo", "Fondo de cada juego",
+                                                      "Si no tiene fanart", "Oscurecer el fondo", "Abrir al arrancar" };
+static const unsigned char s_quickUiIcons[QU_HIDE0] = { UI_ICON_GRAPHICS, UI_ICON_SCREEN, UI_ICON_SLIDERS, UI_ICON_TEXTURE, UI_ICON_PALETTE,
+                                                        UI_ICON_EYE, UI_ICON_PLAY };
+// "Abrir al arrancar": the home, or a library tab (Settings.startTab: TAB_* - TAB_360 .. TAB_EMU are 1 .. 5)
+static const char *const s_startNames[6] = { "Inicio", "Xbox 360", "Arcade", "Xbox Cl\xC3\xA1sico", "V\xC3\xAD" "deo y apps", "Emuladores" };
+static int tab_shown(int tab);
+// (the home's sections, defined further down)
+static const char *dock_name(int d);
+static int dock_shown(int d);
+static void dock_icon(int i, float cx, float cy, float k, int sel, int white);
 static const char *const s_quickPowerNames[QP_COUNT] = { "Apagar consola", "Reiniciar consola", "Reiniciar LAIKA Launch" };
 static const unsigned char s_quickPowerIcons[QP_COUNT] = { UI_ICON_POWER, UI_ICON_RESET, UI_ICON_RESET };
 
@@ -3770,6 +3898,7 @@ static void quick_open(void)
 {
     s_quickOpen = 1;
     s_quickPower = 0;
+    s_quickUi = 0;
     s_quickSel = QK_MUSIC;
     s_quickAt = UiTime();
 }
@@ -3830,17 +3959,6 @@ static void quick_change(int dir)
         s->noticeRooms = s->noticeGames = s->noticePlayers = on;
         return;
     }
-    case QK_BG:
-        if (s->wallOn && UiWallpaperCount())
-        {
-            // the next or the last wallpaper
-            const int n = UiWallpaperCount(), at = UiWallpaperFind(s->wallFile);
-            strncpy(s->wallFile, UiWallpaperName(((at < 0 ? 0 : at) + dir + n) % n), sizeof(s->wallFile) - 1);
-            s->wallFile[sizeof(s->wallFile) - 1] = 0;
-            SettingsApply(s);
-        }
-        else SettingsRowChange(ROW_FX, dir);
-        return;
     case QK_FANS:
     {
         const int to = (quick_fans() + dir + 5) % 5;
@@ -3856,9 +3974,85 @@ static void quick_change(int dir)
     }
 }
 
+// Interfaz, "Fondo de pantalla": none (the animated background), then each picture of the wallpapers folder.
+static void quick_wall(int dir)
+{
+    Settings *s = &g_settings;
+    const int n = UiWallpaperCount();
+    int at;
+    if (!n) { Toast("No hay im\xC3\xA1genes en la carpeta wallpapers"); return; }
+    at = s->wallOn ? UiWallpaperFind(s->wallFile) : -1;
+    if (s->wallOn && at < 0) at = 0;
+    at += dir;
+    if (at < -1) at = n - 1;
+    if (at >= n) at = -1;
+    if (at < 0) s->wallOn = 0;
+    else
+    {
+        s->wallOn = 1;
+        strncpy(s->wallFile, UiWallpaperName(at), sizeof(s->wallFile) - 1);
+        s->wallFile[sizeof(s->wallFile) - 1] = 0;
+    }
+    SettingsApply(s);
+}
+
+// Interfaz: a row changed (left / right; A on a switch).
+static void quick_ui_change(int dir)
+{
+    const int r = s_quickUiSel;
+    switch (r)
+    {
+    case QU_FX: SettingsRowChange(ROW_FX, dir); return;
+    case QU_WALL: quick_wall(dir); return;
+    case QU_SPEED: SettingsRowChange(ROW_FXSPEED, dir); return;
+    case QU_GAMEBG: SettingsRowChange(ROW_GAMEBG, dir); s_bgDirty = 1; return;
+    case QU_NOART:
+        SettingsRowChange(ROW_BGFALLBACK, dir);
+        s_bgDirty = 1;
+        s_art.none = s_art.titleId = 0;   // Mosaico's card asked again
+        return;
+    case QU_DIM: SettingsRowChange(ROW_BGDIM, dir); return;
+    case QU_START:
+    {
+        // the next one of the home and the shown sections' lists
+        int k, t = g_settings.startTab;
+        for (k = 0; k < 6; k++)
+        {
+            t = (t + (dir > 0 ? 1 : 5)) % 6;
+            if (!t || tab_shown(t)) break;
+        }
+        g_settings.startTab = t;
+        SettingsApply(&g_settings);
+        return;
+    }
+    }
+    if (r >= QU_HIDE0 && r < QU_COUNT)
+    {
+        // a section shown or hidden; the last one shown stays
+        const int d = r - QU_HIDE0;
+        int k, shown = 0;
+        for (k = 0; k < 8; k++) shown += dock_shown(k);
+        if (dock_shown(d) && shown <= 1) { Toast("Una secci\xC3\xB3n tiene que quedar visible"); return; }
+        g_settings.homeHide ^= 1 << d;
+        SettingsApply(&g_settings);
+    }
+}
+
+// Interfaz's buttons (s_quickUi): B back to the panel, START closes it all.
+static void quick_ui_input(WORD b)
+{
+    if (b & XINPUT_GAMEPAD_B) { s_quickUi = 0; SettingsSave(&g_settings); return; }
+    if (b & XINPUT_GAMEPAD_START) { s_quickUi = s_quickOpen = 0; SettingsSave(&g_settings); return; }
+    if (b & XINPUT_GAMEPAD_DPAD_DOWN) s_quickUiSel = (s_quickUiSel + 1) % QU_COUNT;
+    if (b & XINPUT_GAMEPAD_DPAD_UP) s_quickUiSel = (s_quickUiSel + QU_COUNT - 1) % QU_COUNT;
+    if (b & (XINPUT_GAMEPAD_DPAD_LEFT | XINPUT_GAMEPAD_DPAD_RIGHT)) quick_ui_change((b & XINPUT_GAMEPAD_DPAD_RIGHT) ? 1 : -1);
+    else if (b & XINPUT_GAMEPAD_A) quick_ui_change(1);
+}
+
 // 1: Ajustes chosen, 2: Archivos (they leave the screen); the others are done here.
 static int quick_input(IDirect3DDevice9 *dev, WORD b)
 {
+    if (s_quickUi) { quick_ui_input(b); return 0; }
     if (s_quickPower)
     {
         // the power list: B back to the panel
@@ -3888,7 +4082,8 @@ static int quick_input(IDirect3DDevice9 *dev, WORD b)
         if (b & XINPUT_GAMEPAD_X) SettingsRowChange(ROW_MUSICORDER, 1);
         if (b & XINPUT_GAMEPAD_A) SettingsRowChange(ROW_MUSIC, 1);
     }
-    if (s_quickSel < QK_SETTINGS && (b & (XINPUT_GAMEPAD_DPAD_LEFT | XINPUT_GAMEPAD_DPAD_RIGHT))) quick_change((b & XINPUT_GAMEPAD_DPAD_RIGHT) ? 1 : -1);
+    if (s_quickSel == QK_UI && (b & (XINPUT_GAMEPAD_A | XINPUT_GAMEPAD_DPAD_RIGHT))) { s_quickUi = 1; s_quickUiSel = 0; s_quickUiScroll = 0; return 0; }
+    if (s_quickSel < QK_ACTIONS && s_quickSel != QK_UI && (b & (XINPUT_GAMEPAD_DPAD_LEFT | XINPUT_GAMEPAD_DPAD_RIGHT))) quick_change((b & XINPUT_GAMEPAD_DPAD_RIGHT) ? 1 : -1);
     if (!(b & XINPUT_GAMEPAD_A) || s_quickSel == QK_MUSIC) return 0;
     switch (s_quickSel)
     {
@@ -3970,18 +4165,116 @@ static void quick_switch(float right, float cy, int on, int sel)
     UiCircle(on ? x + w - r : x + r, cy, r - 4, D3DCOLOR_ARGB(255, 255, 255, 255));
 }
 
+// Interfaz (s_quickUi) in the panel's place: its title and B, then its rows under three headings, scrolled to the
+// chosen one when they do not all fit.
+static void quick_ui_draw(float x, float y, float w)
+{
+    const float rowH = 46, headH = 30, top = y + 66, X = x + 10, Wd = w - 20, maxH = 560;
+    const D3DCOLOR dim = D3DCOLOR_ARGB(255, 112, 116, 132);
+    static const char *const heads[3] = { "FONDO", "FONDO DE LOS JUEGOS", "INICIO Y SECCIONES" };
+    float rowY[QU_COUNT], contentH = 0, h, view, want, yy;
+    char v[96], fit[96];
+    int i, sw;
+    for (i = 0; i < QU_COUNT; i++)
+    {
+        if (i == 0 || i == QU_GAMEBG || i == QU_START) contentH += headH;
+        rowY[i] = contentH;
+        contentH += rowH;
+    }
+    h = 66 + contentH + 12;
+    if (h > maxH) h = maxH;
+    view = h - 66 - 12;
+    // the chosen row kept in view (its heading too at the top)
+    want = s_quickUiScroll;
+    if (rowY[s_quickUiSel] - headH < want) want = rowY[s_quickUiSel] - headH;
+    if (rowY[s_quickUiSel] + rowH > want + view) want = rowY[s_quickUiSel] + rowH - view;
+    if (want < 0) want = 0;
+    if (want > contentH - view) want = contentH - view > 0 ? contentH - view : 0;
+    s_quickUiScroll += (want - s_quickUiScroll) * 0.3f;
+    UiPanel(x, y, w, h, 20);
+    qk_tri(x + 30, y + 32, 12, 0, COL_TEXT);
+    UiText(UI_BOLD, 24, x + 46, y + 32, COL_TEXT, "Interfaz", UI_LEFT);
+    UiText(UI_REGULAR, 13, x + w - 24, y + 32, COL_DIM, "B: volver", UI_RIGHT);
+    UiRect(x + 18, y + 58, w - 36, 1, D3DCOLOR_ARGB(26, 255, 255, 255));
+    UiClip(x, top, w, view);
+    for (i = 0; i < QU_COUNT; i++)
+    {
+        const int sel = i == s_quickUiSel;
+        const float ry = top + rowY[i] - s_quickUiScroll, cy = ry + rowH * 0.5f, r = X + Wd - 14;
+        const char *name = i < QU_HIDE0 ? s_quickUiNames[i] : dock_name(i - QU_HIDE0), *sub = NULL;
+        float level;
+        if (i == 0 || i == QU_GAMEBG || i == QU_START)
+        {
+            const int k = i == 0 ? 0 : i == QU_GAMEBG ? 1 : 2;
+            if (k) UiRect(X + 10, ry - headH + 4, Wd - 20, 1, D3DCOLOR_ARGB(26, 255, 255, 255));
+            UiText(UI_BOLD, 11, X + 14, ry - headH * 0.5f + 2, dim, heads[k], UI_LEFT);
+        }
+        if (ry + rowH < top - 4 || ry > top + view + 4) continue;
+        if (sel) { qk_glow(X, ry + 3, Wd, rowH - 6, 12, qk_pulse()); UiRoundRect(X, ry + 3, Wd, rowH - 6, 12, qk_lo(60), qk_lo(38)); UiRoundRing(X, ry + 3, Wd, rowH - 6, 12, 2.0f, qk_hi(255 * qk_pulse())); }
+        if (i < QU_HIDE0) LLIcon(s_quickUiIcons[i], X + 22, cy, LLIconColour(s_quickUiIcons[i], sel ? COL_TEXT : COL_DIM));
+        else dock_icon(i - QU_HIDE0, X + 22, cy, 0.62f, sel, 0);
+        if (i == QU_WALL) sub = "Una imagen tuya en lugar del animado";
+        if (i == QU_GAMEBG) sub = "Detr\xC3\xA1s del juego elegido";
+        if (i == QU_NOART) sub = "Degradado de su portada o nada";
+        if (i == QU_START) sub = "El inicio o la lista de una secci\xC3\xB3n";
+        if (sub)
+        {
+            UiText(sel ? UI_BOLD : UI_REGULAR, 17, X + 46, cy - 8, sel ? COL_TEXT : COL_DIM, name, UI_LEFT);
+            UiText(UI_REGULAR, 12, X + 46, cy + 11, dim, sub, UI_LEFT);
+        }
+        else UiText(sel ? UI_BOLD : UI_REGULAR, 17, X + 46, cy, sel ? COL_TEXT : COL_DIM, name, UI_LEFT);
+        if (i >= QU_HIDE0) { quick_switch(r, cy, dock_shown(i - QU_HIDE0), sel); continue; }
+        if ((i == QU_SPEED || i == QU_DIM) && SettingsRowBar(i == QU_SPEED ? ROW_FXSPEED : ROW_BGDIM, &level))
+        {
+            const float bx = r - 118, bw = 64;
+            SettingsRowValue(i == QU_SPEED ? ROW_FXSPEED : ROW_BGDIM, v, sizeof(v), &sw);
+            UiRect(bx, cy - 2, bw, 4, D3DCOLOR_ARGB(50, 255, 255, 255));
+            UiRect(bx, cy - 2, bw * (level > 1 ? 1.0f : level), 4, sel ? COL_TEXT : qk_hi(255));
+            UiText(UI_REGULAR, 13, bx + bw + 10, cy, sel ? COL_TEXT : COL_DIM, v, UI_LEFT);
+            continue;
+        }
+        {
+            // the value, small, between its arrows
+            float vw;
+            if (i == QU_WALL)
+            {
+                if (g_settings.wallOn && UiWallpaperCount()) _snprintf(v, sizeof(v) - 1, "%s", g_settings.wallFile);
+                else _snprintf(v, sizeof(v) - 1, "%s", L("Ninguno"));
+                v[sizeof(v) - 1] = 0;
+            }
+            else if (i == QU_START)
+            {
+                const int t = g_settings.startTab >= 0 && g_settings.startTab < 6 && (!g_settings.startTab || tab_shown(g_settings.startTab)) ? g_settings.startTab : 0;
+                _snprintf(v, sizeof(v) - 1, "%s", L(s_startNames[t]));
+                v[sizeof(v) - 1] = 0;
+            }
+            else SettingsRowValue(i == QU_FX ? ROW_FX : i == QU_GAMEBG ? ROW_GAMEBG : ROW_BGFALLBACK, v, sizeof(v), &sw);
+            UiTextFit(UI_REGULAR, 14, 150, v, fit, sizeof(fit));
+            qk_tri(r - 4, cy, 8, 1, sel ? COL_TEXT : dim);
+            vw = UiText(UI_REGULAR, 14, r - 18, cy, sel ? COL_TEXT : COL_DIM, fit, UI_RIGHT);
+            qk_tri(r - 30 - vw, cy, 8, 0, sel ? COL_TEXT : dim);
+        }
+    }
+    UiClip(0, 0, 0, 0);
+    if (s_quickUiSel >= QU_HIDE0) DrawFooter("A:Mostrar u ocultar|B:Volver", NULL);
+    else DrawFooter("DPAD:Cambiar|B:Volver", NULL);
+}
+
 static void quick_draw(void)
 {
     const float in = (UiTime() - s_quickAt) / 0.18f > 1 ? 1.0f : (UiTime() - s_quickAt) / 0.18f;
     const float rowH = 46, cardH = 56, w = 380, x = UI_WIDTH - 30 - w + (1 - in) * 40, y = 60;
-    const float h = 64 + cardH + 8 + (QK_SETTINGS - 1) * rowH + 12 + (QK_COUNT - QK_SETTINGS) * rowH + 14, X = x + 10, Wd = w - 20;
+    const float h = 64 + cardH + 8 + (QK_ACTIONS - 1) * rowH + 12 + (QK_COUNT - QK_ACTIONS) * rowH + 14, X = x + 10, Wd = w - 20;
     const D3DCOLOR dim = D3DCOLOR_ARGB(255, 112, 116, 132);
     char t[128], fit[128], v[128];
     int i, sw;
     float yy;
-    if (!s_quickOpen) return;
-    UiRect(0, 0, UI_WIDTH, UI_HEIGHT, D3DCOLOR_ARGB((int)(150 * in), 4, 5, 10));
-    UiSetShift(0, 0, in);
+    static float dimK = 1;   // the screen's veil: gone in Interfaz, so its changes show behind (glides in and out)
+    if (!s_quickOpen) { dimK = 1; return; }
+    dimK += ((s_quickUi ? 0.0f : 1.0f) - dimK) * 0.18f;
+    UiRect(0, 0, UI_WIDTH, UI_HEIGHT, D3DCOLOR_ARGB((int)(150 * in * dimK), 4, 5, 10));
+    shift_push(0, 0, in);
+    if (s_quickUi) { quick_ui_draw(x, y, w); shift_pop(); return; }
     UiPanel(x, y, w, h, 20);
     {
         SYSTEMTIME st;
@@ -4025,12 +4318,26 @@ static void quick_draw(void)
     for (i = QK_FTP; i < QK_COUNT; i++)
     {
         const int sel = i == s_quickSel && !s_quickPower;
-        const float cy = (i == QK_SETTINGS ? yy + 12 : yy) + rowH * 0.5f, r = X + Wd - 14;
+        const float cy = (i == QK_ACTIONS ? yy + 12 : yy) + rowH * 0.5f, r = X + Wd - 14;
         const char *sub = NULL;
-        if (i == QK_SETTINGS) { UiRect(X + 10, yy + 5, Wd - 20, 1, D3DCOLOR_ARGB(26, 255, 255, 255)); yy += 12; }
+        char uiSub[128];
+        if (i == QK_ACTIONS) { UiRect(X + 10, yy + 5, Wd - 20, 1, D3DCOLOR_ARGB(26, 255, 255, 255)); yy += 12; }
         if (sel) { qk_glow(X, yy + 3, Wd, rowH - 6, 12, qk_pulse()); UiRoundRect(X, yy + 3, Wd, rowH - 6, 12, qk_lo(60), qk_lo(38)); UiRoundRing(X, yy + 3, Wd, rowH - 6, 12, 2.0f, qk_hi(255 * qk_pulse())); }
         LLIcon(s_quickIcons[i], X + 22, cy, i == QK_POWERMENU ? D3DCOLOR_ARGB(255, 240, 110, 110) : LLIconColour(s_quickIcons[i], sel ? COL_TEXT : COL_DIM));
         if (i == QK_FTP && g_settings.ftpOn && FtpAddress()[0]) sub = FtpAddress();
+        if (i == QK_UI)
+        {
+            // what the background is now, and its blur
+            char b1[64];
+            if (g_settings.wallOn && UiWallpaperCount()) _snprintf(b1, sizeof(b1) - 1, "%s", g_settings.wallFile);
+            else SettingsRowValue(ROW_FX, b1, sizeof(b1), &sw);
+            b1[sizeof(b1) - 1] = 0;
+            _snprintf(uiSub, sizeof(uiSub) - 1, L("Fondo: %s"), b1);
+            uiSub[sizeof(uiSub) - 1] = 0;
+            UiTextFit(UI_REGULAR, 12, Wd - 90, uiSub, fit, sizeof(fit));
+            strcpy(uiSub, fit);
+            sub = uiSub;
+        }
         if (sub)
         {
             UiText(sel ? UI_BOLD : UI_REGULAR, 17, X + 46, cy - 8, sel ? COL_TEXT : COL_DIM, s_quickNames[i], UI_LEFT);
@@ -4039,16 +4346,10 @@ static void quick_draw(void)
         else UiText(sel ? UI_BOLD : UI_REGULAR, 17, X + 46, cy, sel ? COL_TEXT : COL_DIM, s_quickNames[i], UI_LEFT);
         if (i == QK_FTP) quick_switch(r, cy, g_settings.ftpOn, sel);
         else if (i == QK_DND) quick_switch(r, cy, quick_dnd(), sel);
-        else if (i == QK_BG || i == QK_FANS)
+        else if (i == QK_FANS)
         {
             // the value, small, between its arrows
             float vw;
-            if (i == QK_BG)
-            {
-                if (g_settings.wallOn && UiWallpaperCount()) _snprintf(v, sizeof(v) - 1, "%s", g_settings.wallFile);
-                else SettingsRowValue(ROW_FX, v, sizeof(v), &sw);
-            }
-            else
             {
                 static const char *const profiles[4] = { "Silencioso", "Normal", "Juego", "M\xC3\xA1ximo" };
                 const int f = quick_fans();
@@ -4079,10 +4380,10 @@ static void quick_draw(void)
             UiText(sel ? UI_BOLD : UI_REGULAR, 17, px + 62, ry + 19, sel ? COL_TEXT : COL_DIM, s_quickPowerNames[i], UI_LEFT);
         }
     }
-    UiSetShift(0, 0, 1);
+    shift_pop();
     if (s_quickPower) DrawFooter("A:Elegir|B:Volver", NULL);
     else if (s_quickSel == QK_MUSIC) DrawFooter("A:Encender o apagar|DPAD:Otra pista|LB/RB:Volumen|X:Orden|B:Cerrar", NULL);   // (the row has no hints of its own)
-    else DrawFooter(s_quickSel < QK_SETTINGS ? "DPAD:Cambiar|A:Elegir|B:Cerrar" : "A:Abrir|B:Cerrar", NULL);
+    else DrawFooter(s_quickSel < QK_ACTIONS && s_quickSel != QK_UI ? "DPAD:Cambiar|A:Elegir|B:Cerrar" : "A:Abrir|B:Cerrar", NULL);
 }
 
 // ---- The home (approved design D): the last game's art behind, a greeting, the weather, "Seguir jugando", a dock ----
@@ -4091,6 +4392,27 @@ static const char *const s_dockNames[DOCK_COUNT] = { "Xbox 360", "Arcade", "Xbox
 static const unsigned char s_dockIcons[DOCK_COUNT] = { 0, UI_ICON_CONTROLS, UI_ICON_PLAY, UI_ICON_SCREEN, UI_ICON_SYSTEM, 0, UI_ICON_PLAY, UI_ICON_CHAT };
 static const int s_dockTabs[DOCK_COUNT] = { TAB_360, TAB_ARCADE, TAB_XBOX, TAB_HOMEBREW, TAB_EMU, -1, -1, -1 };
 static int s_homeSel;
+static const char *dock_name(int d) { return d >= 0 && d < DOCK_COUNT ? s_dockNames[d] : ""; }
+
+// The sections the home shows (START > Interfaz hides some, g_settings.homeHide; one always stays): their DOCK_*
+// in order, and the count.
+static int dock_shown(int d) { return !(g_settings.homeHide & (1 << d)); }
+static int dock_list(int *out)
+{
+    int n = 0, d;
+    for (d = 0; d < DOCK_COUNT; d++)
+        if (dock_shown(d)) out[n++] = d;
+    if (!n) out[n++] = DOCK_360;
+    return n;
+}
+// The chosen section on one shown (a section just hidden: the first one shown).
+static void home_sel_fix(void)
+{
+    int dv[DOCK_COUNT], dn = dock_list(dv), k;
+    for (k = 0; k < dn; k++)
+        if (dv[k] == s_homeSel) return;
+    s_homeSel = dv[0];
+}
 static int s_settingsBack = SCR_HOME, s_toolBack = SCR_HOME, s_detBack = SCR_LIBRARY;   // where Ajustes, and the tools opened from it, go back to
 static int s_filesBack = SCR_HOME;
 static int s_chatBack = SCR_HOME;   // the chat's own way back while its profile is being linked
@@ -4106,6 +4428,15 @@ static Game *home_game(void)
 }
 
 // The library opened on a dock section's tab.
+// A library tab LB / RB go to: a section's only while it is shown on the home (START > Interfaz).
+static int tab_shown(int tab)
+{
+    int d;
+    for (d = 0; d < DOCK_COUNT; d++)
+        if (s_dockTabs[d] == tab) return dock_shown(d);
+    return 1;
+}
+
 static void home_open_tab(int tab)
 {
     remember_selection();
@@ -4254,14 +4585,12 @@ static void home_corner(float x, float cy)
 // Style "Reloj": the time big in the middle, the date and the weather under it, the sections in a row, the last game.
 // ---- The home's pieces ----
 // A dark veil from the left (a few strips: the vertical gradients are the only kind): its alpha a0 at x0, 0 at x0 + w.
+#define HOME_BLEED 60.0f   // the homes' full-screen veils reach this far past the screen's edges
 static void home_veil(float x0, float w, float y, float h, int a0)
 {
-    int k;
-    for (k = 0; k < 24; k++)
-    {
-        const float t = k / 24.0f;
-        UiRect(x0 + w * t, y, w / 24.0f + 1, h, D3DCOLOR_ARGB((int)(a0 * (1.0f - t) * (1.0f - t)), 4, 6, 12));
-    }
+    // one gradient (24 strips, each a pixel wider than its place, doubled their overlaps into dark lines), past the
+    // screen's top and bottom (HOME_BLEED: a new style rises in from lower down - its edge showed at the top)
+    UiRectH(x0 - HOME_BLEED, y - HOME_BLEED, w * 0.85f + HOME_BLEED, h + HOME_BLEED * 2, D3DCOLOR_ARGB(a0, 4, 6, 12), D3DCOLOR_ARGB(0, 4, 6, 12));
 }
 
 // A button with its pad button's disc ("A Jugar"); its right end back.
@@ -4303,7 +4632,7 @@ static int wx_shown(float c) { return (int)((g_settings.tempUnit ? c * 9 / 5 + 3
 static void wx_now(const WeatherCity *c, float x, float cy, float size, int centred)
 {
     char num[16], cond[96], facts[160];
-    const float ir = size * 0.42f;
+    const float ir = size * 0.32f;   // (0.42: the picture stood taller than the temperature)
     float numW, textW, x0, tx;
     _snprintf(num, sizeof(num) - 1, "%d", wx_shown(c->temp));
     num[sizeof(num) - 1] = 0;
@@ -4351,7 +4680,7 @@ static void home_draw_clock(void)
     int i;
     Game *last = home_game();
     GetLocalTime(&st);
-    UiRect(0, 0, UI_WIDTH, UI_HEIGHT, D3DCOLOR_ARGB(50, 4, 6, 12));
+    UiRect(-HOME_BLEED, -HOME_BLEED, UI_WIDTH + HOME_BLEED * 2, UI_HEIGHT + HOME_BLEED * 2, D3DCOLOR_ARGB(50, 4, 6, 12));
     s_headerMinimal = 1;
     draw_header("Inicio", 0, 1);
     s_headerMinimal = 0;
@@ -4378,9 +4707,10 @@ static void home_draw_clock(void)
         if (home_wx(&c)) wx_days(&c, (UI_WIDTH - (5 * 96 + 40)) * 0.5f, 312, 5, 96, 80, 0);
     }
     // the sections: glass circles in a gentle arc, the chosen one lit in its colour
-    for (i = 0; i < DOCK_COUNT; i++)
+    int dv[DOCK_COUNT], dn = dock_list(dv), j;
+    for (j = 0; j < dn && (i = dv[j], 1); j++)
     {
-        const float off = i - (DOCK_COUNT - 1) * 0.5f, cx = UI_WIDTH * 0.5f + off * 150, cy = 440 + off * off * 4;
+        const float off = j - (dn - 1) * 0.5f, cx = UI_WIDTH * 0.5f + off * 150, cy = 440 + off * off * 4;
         const int sel = i == s_homeSel;
         UiRoundRect(cx - 46, cy - 46, 92, 92, 46, UiAlpha(s_dockCols[i], sel ? 1.0f : 0.45f), UiAlpha(s_dockCols[i], sel ? 0.85f : 0.35f));
         if (!sel) UiRoundRing(cx - 46, cy - 46, 92, 92, 46, 1, D3DCOLOR_ARGB(60, 255, 255, 255));
@@ -4419,10 +4749,11 @@ static void home_draw_list(void)
     char text[160], sub[48];
     draw_header("Inicio", 0, 1);
     home_veil(0, 700, 0, UI_HEIGHT, 110);
-    for (i = 0; i < DOCK_COUNT; i++)
+    int dv[DOCK_COUNT], dn = dock_list(dv), j;
+    for (j = 0; j < dn && (i = dv[j], 1); j++)
     {
         const int sel = i == s_homeSel;
-        const float y = 150 + i * 66.0f;
+        const float y = 150 + j * 66.0f;
         if (sel)
         {
             float gx = 40, gy = y - 32, gw = 520, gh = 66;
@@ -4487,7 +4818,7 @@ static void home_draw_list(void)
         if (home_wx(&c))
         {
             char facts[160];
-            WeatherIcon(c.code, c.isDay, 930, 240, 44, 1.0f);
+            WeatherIcon(c.code, c.isDay, 930, 254, 30, 1.0f);
             WeatherTempDraw(UI_REGULAR, 84, 930, 352, COL_TEXT, c.temp, UI_CENTER);
             _snprintf(text, sizeof(text) - 1, "%s  " UI_CH_MIDDOT "  %s", c.name, WeatherText(c.code));
             text[sizeof(text) - 1] = 0;
@@ -4652,17 +4983,38 @@ static Game *chan_game(int any)
 
 // Style "Canales": the chosen game's picture over the whole screen, its name and words big on the left with its
 // buttons; under them "Seguir jugando" (wide cards) and a row per section, gliding up and down.
+// A row of Canales shown: "Seguir jugando", and the sections not hidden.
+static int chan_row_shown(int row) { return row == 0 || dock_shown(row - 1); }
+// Its place among the rows shown (the glide and the rows' heights go by it).
+static int chan_vis(int row)
+{
+    int k, v = 0;
+    for (k = 0; k < row; k++)
+        if (chan_row_shown(k)) v++;
+    return v;
+}
+// The chosen row on one shown, from minRow.
+static void chan_row_fix(int minRow)
+{
+    int k;
+    if (s_chanRowSel < minRow) s_chanRowSel = minRow;
+    if (chan_row_shown(s_chanRowSel)) return;
+    for (k = minRow; k < CHAN_ROWS; k++)
+        if (chan_row_shown(k)) { s_chanRowSel = k; return; }
+}
+
 static void home_draw_channels(void)
 {
     int idx[CHAN_MAX], n, k, pos;
+    chan_row_fix(chan_games(0, idx) ? 0 : 1);   // (a section just hidden)
     const int row = s_chanRowSel;
     char text[200], fit[160], ago[32];
     Game *g;
     float target;
     WeatherCity wxc;
     home_veil(0, 820, 0, UI_HEIGHT, 225);
-    UiRoundRect(0, 0, UI_WIDTH, 110, 0, D3DCOLOR_ARGB(170, 4, 6, 12), D3DCOLOR_ARGB(0, 4, 6, 12));
-    UiRoundRect(0, 360, UI_WIDTH, UI_HEIGHT - 360, 0, D3DCOLOR_ARGB(0, 4, 6, 12), D3DCOLOR_ARGB(245, 4, 6, 12));
+    UiRoundRect(-HOME_BLEED, -HOME_BLEED, UI_WIDTH + HOME_BLEED * 2, 110 + HOME_BLEED, 0, D3DCOLOR_ARGB(190, 4, 6, 12), D3DCOLOR_ARGB(0, 4, 6, 12));
+    UiRoundRect(-HOME_BLEED, 360, UI_WIDTH + HOME_BLEED * 2, UI_HEIGHT - 360 + HOME_BLEED, 0, D3DCOLOR_ARGB(0, 4, 6, 12), D3DCOLOR_ARGB(250, 4, 6, 12));
     draw_header("Inicio", 0, 1);
     n = chan_games(row, idx);
     if (s_chanPos[row] > n) s_chanPos[row] = n;
@@ -4679,7 +5031,7 @@ static void home_draw_channels(void)
     {
         const float in = (UiTime() - s_chanInfoAt) / 0.25f;
         target = in > 1 ? 1.0f : in;
-        UiSetShift(-30 * (1.0f - target) * (1.0f - target), 0, target);
+        shift_push(-30 * (1.0f - target) * (1.0f - target), 0, target);   // (over the style's own rising in, home_draw)
     }
     // the words: its platform, its name big, its facts, a line of its description, its buttons
     if (g)
@@ -4714,29 +5066,33 @@ static void home_draw_channels(void)
         UiTextShadowed(UI_REGULAR, 15, 48, 238, D3DCOLOR_ARGB(255, 220, 224, 232), text, UI_LEFT);
         home_button(48, 292, "A", COL_GREEN, s_dockTabs[row - 1] >= 0 ? "Ver todos" : "Abrir", 1);
     }
-    UiSetShift(0, 0, 1);
+    shift_pop();
     // the rows glide: the chosen one under the words, the next one peeking, the one before going up
-    s_chanRowPos += (row - s_chanRowPos) * 0.2f;
-    if (fabsf(row - s_chanRowPos) < 0.002f) s_chanRowPos = (float)row;
+    s_chanRowPos += (chan_vis(row) - s_chanRowPos) * 0.2f;
+    if (fabsf(chan_vis(row) - s_chanRowPos) < 0.002f) s_chanRowPos = (float)chan_vis(row);
     s_chanRing += (pos - s_chanRing) * 0.3f;
     if (fabsf(pos - s_chanRing) < 0.01f) s_chanRing = (float)pos;
     for (k = CHAN_ROWS - 1; k >= 0; k--)
     {
-        const float d = k - s_chanRowPos;
+        const float d = chan_vis(k) - s_chanRowPos;
         int tmp[CHAN_MAX];
-        if (k == 0 && !chan_games(0, tmp)) continue;
+        if (!chan_row_shown(k) || (k == 0 && !chan_games(0, tmp))) continue;
         if (d > -1.0f && d < 2.0f) chan_row(k, d, k == row);
     }
-    UiRoundRect(0, 600, UI_WIDTH, 50, 0, D3DCOLOR_ARGB(0, 4, 6, 12), D3DCOLOR_ARGB(235, 4, 6, 12));
+    UiRoundRect(-HOME_BLEED, 600, UI_WIDTH + HOME_BLEED * 2, 50, 0, D3DCOLOR_ARGB(0, 4, 6, 12), D3DCOLOR_ARGB(235, 4, 6, 12));
 }
 
 static int home_input_channels(IDirect3DDevice9 *dev, WORD b)
 {
-    int idx[CHAN_MAX], n, minRow = 0;
+    int idx[CHAN_MAX], n, minRow = 0, k;
     if (!chan_games(0, idx)) minRow = 1;   // (nothing played yet: no "Seguir jugando")
-    if (s_chanRowSel < minRow) s_chanRowSel = minRow;
-    if ((b & XINPUT_GAMEPAD_DPAD_DOWN) && s_chanRowSel + 1 < CHAN_ROWS) s_chanRowSel++;
-    if ((b & XINPUT_GAMEPAD_DPAD_UP) && s_chanRowSel > minRow) s_chanRowSel--;
+    chan_row_fix(minRow);
+    if (b & XINPUT_GAMEPAD_DPAD_DOWN)
+        for (k = s_chanRowSel + 1; k < CHAN_ROWS; k++)
+            if (chan_row_shown(k)) { s_chanRowSel = k; break; }
+    if (b & XINPUT_GAMEPAD_DPAD_UP)
+        for (k = s_chanRowSel - 1; k >= minRow; k--)
+            if (chan_row_shown(k)) { s_chanRowSel = k; break; }
     n = chan_games(s_chanRowSel, idx);
     if ((b & XINPUT_GAMEPAD_DPAD_RIGHT) && s_chanPos[s_chanRowSel] < n) s_chanPos[s_chanRowSel]++;
     if ((b & XINPUT_GAMEPAD_DPAD_LEFT) && s_chanPos[s_chanRowSel] > (s_chanRowSel == 0 ? 1 : 0)) s_chanPos[s_chanRowSel]--;
@@ -4772,12 +5128,20 @@ static int tiles_layout(HomeTile *t)
         HomeTile h = { rx, 110, rw, 148, HT_ONLINE, 0 };
         t[c++] = h;
     }
-    for (k = 0; k < DOCK_COUNT; k++)
     {
-        // (LAIKA Media and the chat share the third row, half of it each)
-        HomeTile h = { rx + (k % 3) * (cw + gap), 272 + (k / 3) * (ch + gap), cw, ch, HT_DOCK, k };
-        if (k >= 6) { h.w = (rw - gap) * 0.5f; h.x = rx + (k - 6) * (h.w + gap); }
-        t[c++] = h;
+        // the sections shown, three a row; the last row's shared out among the ones it has (all eight: LAIKA Media and
+        // the chat half of the third row each, as before)
+        int dv[DOCK_COUNT], dn = dock_list(dv);
+        const int rows = (dn + 2) / 3;
+        const float rh = (338 - gap * (rows - 1)) / rows;
+        (void)cw; (void)ch;
+        for (k = 0; k < dn; k++)
+        {
+            const int row = k / 3, m = dn - row * 3 < 3 ? dn - row * 3 : 3;
+            const float tw = (rw - gap * (m - 1)) / m;
+            HomeTile h = { rx + (k % 3) * (tw + gap), 272 + row * (rh + gap), tw, rh, HT_DOCK, dv[k] };
+            t[c++] = h;
+        }
     }
     return c;
 }
@@ -4790,7 +5154,7 @@ static void home_draw_tiles(void)
     char text[96], ago[32];
     WeatherCity wxc;
     int wxHave, wxOn;
-    UiRect(0, 0, UI_WIDTH, UI_HEIGHT, D3DCOLOR_ARGB(50, 8, 10, 16));
+    UiRect(-HOME_BLEED, -HOME_BLEED, UI_WIDTH + HOME_BLEED * 2, UI_HEIGHT + HOME_BLEED * 2, D3DCOLOR_ARGB(50, 8, 10, 16));
     draw_header("Inicio", 0, 1);
     if (s_tileSel >= n) s_tileSel = n - 1;
     wxHave = home_wx(&wxc);
@@ -4813,8 +5177,11 @@ static void home_draw_tiles(void)
         {
             const Game &g = s_games[h.arg];
             // the last game: its picture (the background's), "Seguir jugando", its name, its facts, its buttons
+            art_want(g.titleId);
             if (s_bg.tex && s_bg.titleId == g.titleId && s_bg.mode == BG_PICTURE)
                 UiImageFill(s_bg.tex, h.x, h.y, h.w, h.h, UiPanelRadius(6), (float)s_bg.w, (float)s_bg.h, D3DCOLOR_ARGB(255, 255, 255, 255));
+            else if (s_art.tex && s_art.titleId == g.titleId)
+                UiImageFill(s_art.tex, h.x, h.y, h.w, h.h, UiPanelRadius(6), (float)s_art.w, (float)s_art.h, D3DCOLOR_ARGB(255, 255, 255, 255));
             else cover_tile(g, h.x, h.y, h.w, h.h, UiPanelRadius(6));
             UiRoundRect(h.x, h.y, h.w, 70, 0, D3DCOLOR_ARGB(150, 0, 0, 0), D3DCOLOR_ARGB(0, 0, 0, 0));
             UiRoundRect(h.x, h.y + h.h * 0.45f, h.w, h.h * 0.55f, 0, D3DCOLOR_ARGB(0, 0, 0, 0), D3DCOLOR_ARGB(235, 0, 0, 0));
@@ -4941,7 +5308,7 @@ static void home_draw_greet(void)
     Game *last = home_game();
     GetLocalTime(&st);
     home_veil(0, 900, 0, UI_HEIGHT, 110);
-    UiRoundRect(0, 420, UI_WIDTH, UI_HEIGHT - 420, 0, D3DCOLOR_ARGB(0, 4, 6, 12), D3DCOLOR_ARGB(120, 4, 6, 12));
+    UiRoundRect(-HOME_BLEED, 420, UI_WIDTH + HOME_BLEED * 2, UI_HEIGHT - 420 + HOME_BLEED, 0, D3DCOLOR_ARGB(0, 4, 6, 12), D3DCOLOR_ARGB(130, 4, 6, 12));
     draw_header("Inicio", 0, 1);
     if (!LLMyLaika(name, sizeof(name), &avatar))
     {
@@ -4994,12 +5361,13 @@ static void home_draw_greet(void)
     }
     // the dock, floating
     {
-        const float step = 120, w = DOCK_COUNT * step, x0 = (UI_WIDTH - w) * 0.5f;
+        int dv[DOCK_COUNT], dn = dock_list(dv), j;
+        const float step = 120, w = dn * step, x0 = (UI_WIDTH - w) * 0.5f;
         UiRoundRect(x0 - 14, 470, w + 28, 106, UiPanelRadius(30), D3DCOLOR_ARGB(215, 20, 24, 36), D3DCOLOR_ARGB(215, 16, 19, 28));
         UiRoundRing(x0 - 14, 470, w + 28, 106, UiPanelRadius(30), 1, D3DCOLOR_ARGB(50, 255, 255, 255));
-        for (i = 0; i < DOCK_COUNT; i++)
+        for (j = 0; j < dn && (i = dv[j], 1); j++)
         {
-            const float cx = x0 + step * (i + 0.5f), cy = 512;
+            const float cx = x0 + step * (j + 0.5f), cy = 512;
             const int sel = i == s_homeSel;
             if (sel)
             {
@@ -5014,9 +5382,19 @@ static void home_draw_greet(void)
     }
 }
 
+static float s_homeStyleAt = -10;   // UiTime() of the last BACK (the new style rising in, as LAIKA 64's home)
+
 static void home_draw(void)
 {
     char right[48];
+    const float q = (UiTime() - s_homeStyleAt) / 0.35f;
+    home_sel_fix();
+    if (q < 1)
+    {
+        // the new style comes in: risen from a little lower, out of nothing (LAIKA 64's cards on its BACK)
+        const float e = q <= 0 ? 0.0f : 1.0f - (1.0f - q) * (1.0f - q);
+        shift_push(0, 26 * (1.0f - e), e);
+    }
     switch (g_settings.homeStyle)
     {
     case HOME_CLOCK: home_draw_clock(); break;
@@ -5025,6 +5403,7 @@ static void home_draw(void)
     case HOME_TILES: home_draw_tiles(); break;
     default: home_draw_greet(); break;
     }
+    if (q < 1) shift_pop();
     _snprintf(right, sizeof(right) - 1, L("Inicio: %s"), L(s_homeStyleNames[g_settings.homeStyle]));
     right[sizeof(right) - 1] = 0;
     if (g_settings.homeStyle == HOME_CHANNELS)
@@ -5053,6 +5432,8 @@ static int home_input(IDirect3DDevice9 *dev, WORD b)
         char text[48];
         g_settings.homeStyle = (g_settings.homeStyle + 1) % HOME_COUNT;
         SettingsSave(&g_settings);
+        s_homeStyleAt = UiTime();
+        xb_audio_ui_sound(XB_SFX_TAB);
         _snprintf(text, sizeof(text) - 1, L("Inicio: %s"), L(s_homeStyleNames[g_settings.homeStyle]));
         text[sizeof(text) - 1] = 0;
         Toast(text);
@@ -5067,8 +5448,13 @@ static int home_input(IDirect3DDevice9 *dev, WORD b)
         if (last) launch(dev, last);
         return SCR_HOME;
     }
-    if (b & (XINPUT_GAMEPAD_DPAD_RIGHT | XINPUT_GAMEPAD_DPAD_DOWN)) { if (s_homeSel + 1 < DOCK_COUNT) s_homeSel++; }
-    if (b & (XINPUT_GAMEPAD_DPAD_LEFT | XINPUT_GAMEPAD_DPAD_UP)) { if (s_homeSel > 0) s_homeSel--; }
+    {
+        int dv[DOCK_COUNT], dn = dock_list(dv), j;
+        home_sel_fix();
+        for (j = 0; j < dn && dv[j] != s_homeSel; j++) {}
+        if ((b & (XINPUT_GAMEPAD_DPAD_RIGHT | XINPUT_GAMEPAD_DPAD_DOWN)) && j + 1 < dn) s_homeSel = dv[j + 1];
+        if ((b & (XINPUT_GAMEPAD_DPAD_LEFT | XINPUT_GAMEPAD_DPAD_UP)) && j > 0) s_homeSel = dv[j - 1];
+    }
     if (b & XINPUT_GAMEPAD_BACK)
     {
         char text[48];
@@ -5097,10 +5483,10 @@ static void launch(IDirect3DDevice9 *dev, Game *g)
     activity_launch(g->titleId);
     fans_on_exit();
     xb_audio_ui_sound(XB_SFX_LAUNCH);
-    xb_audio_music_stop();
+    // as the file manager's (games start from there): the music not stopped first (the next title ends it), the path
+    // as it is - stopping the music's thread and voice here, games came back to the dashboard
     UiImageFlush(dev);
-    XLaunchNewImage(g->path, 0);
-    H64_ERROR("[launch] XLaunchNewImage returned");
+    LaunchImage(g->path);
     Toast("No se pudo iniciar el juego");
     SettingsApply(&g_settings);
 }
@@ -5292,6 +5678,32 @@ static void draw_disc_pop(void)
     DrawFooter("A:Elegir|Y:Expulsar|B:Cerrar", NULL);
 }
 
+// While the boot screen plays: what the home shows first made ready (as LAIKA 64's intro reads its list's pictures) -
+// the covers of the games played last and of each section's newest, the home game's background - so the home opens
+// with them there instead of filling in over its first seconds. Once a frame, before drawing.
+static void boot_preload(IDirect3DDevice9 *dev)
+{
+    static int asked;
+    if (!asked)
+    {
+        int idx[CHAN_MAX], row, n, k;
+        asked = 1;
+        for (row = 0; row <= DOCK_COUNT; row++)
+        {
+            n = chan_games(row, idx);
+            for (k = 0; k < n && k < 16; k++)
+                if (s_games[idx[k]].titleId) cover_ask(dev, s_games[idx[k]].titleId);
+        }
+        // then the rest of the library, after those (Canales' rows and the library open with their covers there:
+        // COVER_SLOTS holds a library this big)
+        for (k = 0; k < (int)s_games.size() && k < COVER_SLOTS - 32; k++)
+            if (s_games[k].titleId) cover_ask(dev, s_games[k].titleId);
+    }
+    bg_update(home_bg_game(), 1);
+    if (g_settings.homeStyle == HOME_TILES && home_game()) art_want(home_game()->titleId);   // Mosaico's card
+    textures_take(dev);
+}
+
 // ---- The boot screen (the approved design, B): the jump to hyperspace; as it slows, eleven stars fly out of the
 // field to their places in the constellation round Laika and thin lines join them; Laika lands in the middle with a
 // little bounce, "LAIKA LAUNCH" under her; then the constellation and the name fade and her head flies, small, to the
@@ -5434,6 +5846,7 @@ static void boot_screen(IDirect3DDevice9 *dev)
         fade = t < 0.2f ? t / 0.2f : 1.0f;
         v = boot_speed(u);
         out = 1 - boot_ease((u - 1.95f) / 0.25f);   // the constellation and the name, before her flight
+        boot_preload(dev);
         dev->Clear(0, NULL, D3DCLEAR_TARGET, D3DCOLOR_ARGB(255, 2, 2, 8), 1.0f, 0);
         UiBegin(dev);
         UiShadow(cx - 450, cy - 240, 900, 520, 260, 200, D3DCOLOR_ARGB((int)((26 + 30 * v / 6) * fade), 60, 30, 120));   // a faint nebula
@@ -5713,6 +6126,7 @@ int __cdecl main()
     s_pos = (float)s_sel;
     activity_startup();
     search_index_build();   // the compact list's genre symbols and scores, the search's developer and genre
+    FanLogModel();
     if (g_settings.fanMode && g_settings.fanAtStart) fan_apply();
     s_lastInput = GetTickCount();
     LibStart();
@@ -5734,6 +6148,12 @@ int __cdecl main()
     LibRequestScan(s_paths, s_games);   // new games found at every start, like Aurora
     boot_screen(dev);
     TvGpuInit(dev);   // (LL_FFMPEG: the device shared with the video decoder from here on)
+    if (g_settings.startTab > 0 && g_settings.startTab <= TAB_EMU && tab_shown(g_settings.startTab))
+    {
+        // START > Interfaz > Abrir al arrancar: a section's list (B goes to the home)
+        home_open_tab(g_settings.startTab);
+        screen = SCR_LIBRARY;
+    }
     UiInputInit(&in);   // (the start: boot_fly_draw takes the boot's dark away)
 
     for (;;)
@@ -5868,7 +6288,8 @@ int __cdecl main()
             {
                 remember_selection();
                 char text[64];
-                s_tab = (s_tab + (b & XINPUT_GAMEPAD_RIGHT_SHOULDER ? 1 : TAB_COUNT - 1)) % TAB_COUNT;
+                do s_tab = (s_tab + (b & XINPUT_GAMEPAD_RIGHT_SHOULDER ? 1 : TAB_COUNT - 1)) % TAB_COUNT;
+                while (!tab_shown(s_tab));
                 build_view();
                 s_pos = (float)s_sel;
                 view_enter();

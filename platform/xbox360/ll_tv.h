@@ -6,6 +6,8 @@
 #include <xtl.h>
 
 void TvScreenOpen(void);
+// LAIKA Media's sections: 1 Pluto TV (its lists only), 0 TV (every other list: experimental).
+void TvScreenOpenMode(int pluto);
 int TvScreenInput(WORD b);   // 1 when B leaves it (the channel stops)
 void TvScreenDraw(void);
 int TvScreenFull(void);      // the channel full screen: no header, no background

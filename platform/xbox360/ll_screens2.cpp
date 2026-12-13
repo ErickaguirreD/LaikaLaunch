@@ -1012,7 +1012,8 @@ void SystemScreenOpen(void)
     DWORD region = XGetGameRegion();
     int i;
     memset(&s_sys, 0, sizeof(s_sys));
-    // the SMC's version (command 0x12): its major number tells the motherboard
+    // the SMC's version (command 0x12): the high digit of its second byte tells the motherboard (a Jasper answered
+    // 12 41 02 03, a Corona 12 62 02 05; the third byte, read before, is 2 on both)
     memset(in, 0, sizeof(in));
     memset(out, 0, sizeof(out));
     in[0] = 0x12;
@@ -1020,7 +1021,7 @@ void SystemScreenOpen(void)
     {
         static const char *const boards[] = { "?", "Fat (Xenon)", "Fat (Zephyr)", "Fat (Falcon / Opus)", "Fat (Jasper)", "Slim (Trinity)",
                                               "Slim (Corona)", "Slim (Winchester)" };
-        int major = out[2] & 0x0F;
+        int major = out[1] >> 4;
         _snprintf(s_sys.board, sizeof(s_sys.board) - 1, "%s", major >= 1 && major <= 7 ? boards[major] : L("Desconocido"));
         _snprintf(s_sys.smc, sizeof(s_sys.smc) - 1, "%d.%d", out[2], out[3]);
         H64_INFO("[system] SMC version reply %02X %02X %02X %02X %02X %02X", out[0], out[1], out[2], out[3], out[4], out[5]);

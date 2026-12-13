@@ -19,12 +19,30 @@
 
 // The rail's places: the search field (-1), the kinds, then the content's language at its foot.
 #define HR_SEARCH -1
-enum { HR_FORYOU = 0, HR_TV, HR_RADIO, HR_PODCASTS, HR_MOVIES, HR_SERIES, HR_MUSIC, HR_FILES, HR_LANG, HR_COUNT };
-static const char *const s_railNames[HR_LANG] = { "Para ti", "TV en vivo", "Radio", "Podcasts", "Pel\xC3\xAD" "culas", "Series", "M\xC3\xBAsica", "Mis archivos" };
-static const unsigned char s_railIcons[HR_LANG] = { UI_ICON_HEART, UI_ICON_SCREEN, UI_ICON_MUSIC, UI_ICON_CHAT, UI_ICON_FRAME, UI_ICON_PLAY, UI_ICON_MUSIC, UI_ICON_SAVE };
+enum { HR_FORYOU = 0, HR_TV, HR_RADIO, HR_PODCASTS, HR_MOVIES, HR_SERIES, HR_MUSIC, HR_FILES, HR_PLUTO, HR_LANG, HR_COUNT };
+static const char *const s_railNames[HR_LANG] = { "Para ti", "TV en vivo", "Radio", "Podcasts", "Pel\xC3\xAD" "culas", "Series", "M\xC3\xBAsica", "Mis archivos",
+                                                  "Pluto TV" };
+static const unsigned char s_railIcons[HR_LANG] = { UI_ICON_HEART, UI_ICON_SCREEN, UI_ICON_MUSIC, UI_ICON_CHAT, UI_ICON_FRAME, UI_ICON_PLAY, UI_ICON_MUSIC, UI_ICON_SAVE,
+                                                    UI_ICON_SCREEN };
 static const D3DCOLOR s_railCols[HR_LANG] = { 0, D3DCOLOR_ARGB(255, 226, 120, 40), D3DCOLOR_ARGB(255, 206, 62, 110), D3DCOLOR_ARGB(255, 120, 90, 220),
                                               D3DCOLOR_ARGB(255, 60, 130, 230), D3DCOLOR_ARGB(255, 40, 160, 120), D3DCOLOR_ARGB(255, 230, 180, 40),
-                                              D3DCOLOR_ARGB(255, 110, 120, 140) };
+                                              D3DCOLOR_ARGB(255, 110, 120, 140), D3DCOLOR_ARGB(255, 232, 186, 0) };
+// The rail as shown (the approved design B): Pluto TV on its own (it worked without a fault), Radio, TV marked
+// experimental (iptv-org's channels can fail), the files. Podcasts, music, films and series wait out of it.
+static const int s_railOrder[] = { HR_FORYOU, HR_PLUTO, HR_RADIO, HR_TV, HR_FILES };
+#define RAIL_N ((int)(sizeof(s_railOrder) / sizeof(s_railOrder[0])))
+// The place of a rail row: -1 the search, 0 .. RAIL_N - 1 the rows, RAIL_N the content's language.
+static int rail_pos(int rail)
+{
+    int k;
+    if (rail == HR_SEARCH) return -1;
+    if (rail == HR_LANG) return RAIL_N;
+    for (k = 0; k < RAIL_N; k++)
+        if (s_railOrder[k] == rail) return k;
+    return 0;
+}
+static int rail_at(int pos) { return pos < 0 ? HR_SEARCH : pos >= RAIL_N ? HR_LANG : s_railOrder[pos]; }
+static int s_tvWarn;   // TV's experimental warning shown (A enters, Y goes to Pluto TV, X never again, B back)
 #define RAIL_STEP 42   // a rail row (eight of them above the content's language)
 
 // Where the buttons go: the rail, "Para ti"'s cards, a grid (films or series), the search's results, a series' page.
@@ -593,6 +611,20 @@ int HubScreenInput(WORD b)
     if (s_watchExit) { s_watchExit = 0; return leave_to(HUB_BACK); }   // (it ended by itself)
     if (s_kb) return HUB_STAY;
     cards_build();
+    if (s_tvWarn)
+    {
+        // TV's warning: A in anyway, Y to Pluto TV, X in and never again, B back
+        if (b & XINPUT_GAMEPAD_B) { s_tvWarn = 0; return HUB_STAY; }
+        if (b & XINPUT_GAMEPAD_Y) { s_tvWarn = 0; s_rail = HR_PLUTO; TvScreenOpenMode(1); return HUB_TV; }
+        if (b & (XINPUT_GAMEPAD_A | XINPUT_GAMEPAD_X))
+        {
+            if (b & XINPUT_GAMEPAD_X) { g_settings.tvNoWarn = 1; SettingsSave(&g_settings); }
+            s_tvWarn = 0;
+            TvScreenOpenMode(0);
+            return HUB_TV;
+        }
+        return HUB_STAY;
+    }
     if ((b & XINPUT_GAMEPAD_Y) && s_focus != F_SERIES) { find_keyboard(); return HUB_STAY; }
     if (s_focus == F_SERIES) { series_input(b); return HUB_STAY; }
     if (s_focus == F_GRID) { grid_input(b); return HUB_STAY; }
@@ -600,8 +632,8 @@ int HubScreenInput(WORD b)
     if (s_focus == F_RAIL)
     {
         if (b & XINPUT_GAMEPAD_B) return leave_to(HUB_BACK);
-        if ((b & XINPUT_GAMEPAD_DPAD_DOWN) && s_rail + 1 < HR_COUNT) s_rail++;
-        if ((b & XINPUT_GAMEPAD_DPAD_UP) && s_rail > HR_SEARCH) s_rail--;
+        if ((b & XINPUT_GAMEPAD_DPAD_DOWN) && rail_pos(s_rail) < RAIL_N) s_rail = rail_at(rail_pos(s_rail) + 1);
+        if ((b & XINPUT_GAMEPAD_DPAD_UP) && rail_pos(s_rail) > -1) s_rail = rail_at(rail_pos(s_rail) - 1);
         if (b & (XINPUT_GAMEPAD_A | XINPUT_GAMEPAD_DPAD_RIGHT))
         {
             const int a = (b & XINPUT_GAMEPAD_A) != 0;
@@ -610,7 +642,13 @@ int HubScreenInput(WORD b)
                 if (a || !s_query[0]) find_keyboard();
                 else s_focus = F_FIND;
             }
-            if (s_rail == HR_TV && a) { TvScreenOpen(); return HUB_TV; }
+            if (s_rail == HR_PLUTO && a) { TvScreenOpenMode(1); return HUB_TV; }
+            if (s_rail == HR_TV && a)
+            {
+                if (!g_settings.tvNoWarn) { s_tvWarn = 1; return HUB_STAY; }
+                TvScreenOpenMode(0);
+                return HUB_TV;
+            }
             if (s_rail == HR_RADIO && a) { RadioScreenOpen(); return HUB_RADIO; }
             if (s_rail == HR_FILES && a) return HUB_FILES;   // (the file manager; B there comes back here)
             if (s_rail == HR_MOVIES || s_rail == HR_SERIES || s_rail == HR_FILES)
@@ -1076,9 +1114,10 @@ void HubScreenDraw(void)
     // ---- the rail ----
     UiPanel(rx, ry, rw, rh, 18);
     search_field(rx + 10, ry + 12, rw - 20, s_rail == HR_SEARCH && s_focus == F_RAIL);
-    for (i = 0; i < HR_LANG; i++)
+    for (int k = 0; k < RAIL_N; k++)
     {
-        const float y = ry + 62 + i * RAIL_STEP;
+        const int i = s_railOrder[k];
+        const float y = ry + 62 + k * RAIL_STEP;
         const int sel = s_rail == i, lit = sel && s_focus == F_RAIL;
         const D3DCOLOR col = sel ? COL_TEXT : COL_DIM;
         if (lit) DrawSelectRow(rx + 8, y, rw - 16, 38);
@@ -1087,8 +1126,17 @@ void HubScreenDraw(void)
         UiSetScale(rx + 32, y + 19, 0.7f);
         LLIcon(s_railIcons[i], rx + 32, y + 19, s_railCols[i] ? COL_TEXT : col);
         UiSetScale(0, 0, 1);
-        UiTextFit(sel ? UI_BOLD : UI_REGULAR, 15, rw - 80, L(s_railNames[i]), fit, sizeof(fit));
-        UiText(sel ? UI_BOLD : UI_REGULAR, 15, rx + 54, y + 19, col, fit, UI_LEFT);
+        UiTextFit(sel ? UI_BOLD : UI_REGULAR, 15, rw - 80, i == HR_TV ? "TV" : L(s_railNames[i]), fit, sizeof(fit));
+        {
+            const float tw = UiText(sel ? UI_BOLD : UI_REGULAR, 15, rx + 54, y + 19, col, fit, UI_LEFT);
+            if (i == HR_TV)
+            {
+                // the experimental mark
+                const float bw = UiTextWidth(UI_BOLD, 10, L("EXPERIMENTAL")) + 12;
+                UiRoundRect(rx + 62 + tw, y + 10, bw, 18, 9, D3DCOLOR_ARGB(255, 240, 170, 60), D3DCOLOR_ARGB(255, 240, 170, 60));
+                UiText(UI_BOLD, 10, rx + 62 + tw + bw * 0.5f, y + 19, D3DCOLOR_ARGB(255, 30, 20, 0), L("EXPERIMENTAL"), UI_CENTER);
+            }
+        }
     }
     {
         // the content's language (A changes it) and the country
@@ -1127,10 +1175,12 @@ void HubScreenDraw(void)
         }
         if (!shown) center_note(L("Aqu\xC3\xAD aparecer\xC3\xA1 lo que veas y escuches"), L("Empieza por TV en vivo o Radio"));
     }
+    else if (s_rail == HR_PLUTO) center_note(L("Pluto TV"), L("Cientos de canales gratis, los de tu pa\xC3\xADs primero"));
     else if (s_rail == HR_TV || s_rail == HR_RADIO)
     {
         const int tv = s_rail == HR_TV;
-        center_note(tv ? L("TV en vivo") : L("Radio"), tv ? L("Canales gratuitos de todo el mundo, en tu idioma primero") : L("Emisoras de todo el mundo, en tu idioma primero"));
+        center_note(tv ? L("TV en vivo  " UI_CH_MIDDOT "  experimental") : L("Radio"),
+                    tv ? L("Canales de todo el mundo (iptv-org, Free-TV). Algunos pueden fallar o cerrar LAIKA Launch.") : L("Emisoras de todo el mundo, en tu idioma primero"));
     }
     else if (s_rail == HR_LANG) center_note(L("El idioma del contenido"), L("TV, Radio, Pel\xC3\xAD" "culas y Series muestran primero lo que est\xC3\xA1 en este idioma. A lo cambia."));
     else center_note(L(s_railNames[s_rail]), L("Muy pronto"));
@@ -1145,6 +1195,27 @@ void HubScreenDraw(void)
             UiTextFit(UI_REGULAR, 13, 520, text, fit, sizeof(fit));
             UiText(UI_REGULAR, 13, UI_WIDTH - 48, ry + rh + 22, D3DCOLOR_ARGB(255, 250, 200, 60), fit, UI_RIGHT);
         }
+    }
+    if (s_tvWarn)
+    {
+        // TV's warning over the page
+        const float pw = 500, ph = 270, px = (UI_WIDTH - pw) * 0.5f, py = 210;
+        const D3DCOLOR orange = D3DCOLOR_ARGB(255, 240, 170, 60);
+        float tw, bw;
+        UiRect(-60, -60, UI_WIDTH + 120, UI_HEIGHT + 120, D3DCOLOR_ARGB(150, 0, 0, 0));
+        UiPanel(px, py, pw, ph, 20);
+        UiCircle(px + 52, py + 52, 22, orange);
+        UiText(UI_BOLD, 26, px + 52, py + 52, D3DCOLOR_ARGB(255, 30, 20, 0), "!", UI_CENTER);
+        tw = UiText(UI_BOLD, 22, px + 92, py + 44, COL_TEXT, L("TV en vivo"), UI_LEFT);
+        bw = UiTextWidth(UI_BOLD, 10, L("EXPERIMENTAL")) + 12;
+        UiRoundRect(px + 102 + tw, py + 35, bw, 18, 9, orange, orange);
+        UiText(UI_BOLD, 10, px + 102 + tw + bw * 0.5f, py + 44, D3DCOLOR_ARGB(255, 30, 20, 0), L("EXPERIMENTAL"), UI_CENTER);
+        UiText(UI_REGULAR, 14, px + 92, py + 68, COL_DIM, L("Todav\xC3\xAD" "a en pruebas"), UI_LEFT);
+        UiText(UI_REGULAR, 16, px + 32, py + 112, COL_TEXT, L("Algunos canales pueden tardar, verse mal"), UI_LEFT);
+        UiText(UI_REGULAR, 16, px + 32, py + 136, COL_TEXT, L("o hacer que LAIKA Launch se cierre."), UI_LEFT);
+        UiText(UI_REGULAR, 16, px + 32, py + 172, COL_TEXT, L("Para ver TV sin problemas usa Pluto TV."), UI_LEFT);
+        DrawFooter("A:Entrar|Y:Ir a Pluto TV|X:Entrar y no volver a avisar|B:Volver", NULL);
+        return;
     }
     if (s_focus == F_SERIES) DrawFooter("A:Ver|LB/RB:Temporada|B:Volver", NULL);
     else if (s_focus == F_GRID && grid_shelf() == SH_SERIES) DrawFooter("A:Episodios|LB/RB:Categor\xC3\xAD" "a|Y:Buscar|B:Volver", NULL);

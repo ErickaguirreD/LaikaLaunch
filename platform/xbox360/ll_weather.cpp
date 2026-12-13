@@ -506,14 +506,19 @@ void WeatherIcon(int code, int isDay, float cx, float cy, float r, float a)
 static float temp_draw(int font, float size, float x, float cy, D3DCOLOR col, float celsius, int align)
 {
     char t[16];
-    float w, ring = size * 0.2f;
+    // the ring about a quarter of the digits' height across, as a degree sign is (a fifth of the size as its radius
+    // made it nearly half the digits' height next to the big temperatures)
+    float w, ring = size * 0.11f, thick = size * 0.045f;
+    if (ring < 2.0f) ring = 2.0f;
+    if (thick < 1.2f) thick = 1.2f;
+    if (thick > 3.0f) thick = 3.0f;
     _snprintf(t, sizeof(t) - 1, "%d", (int)floorf((g_settings.tempUnit ? celsius * 9 / 5 + 32 : celsius) + 0.5f));
     t[sizeof(t) - 1] = 0;
-    w = UiTextWidth(font, size, t) + ring * 2.6f;
+    w = UiTextWidth(font, size, t) + size * 0.06f + ring * 2;
     if (align == UI_CENTER) x -= w * 0.5f;
     else if (align == UI_RIGHT) x -= w;
     UiText(font, size, x, cy, col, t, UI_LEFT);
-    UiRoundRing(x + w - ring * 2.2f, cy - size * 0.42f, ring * 2, ring * 2, ring, size > 30 ? 2.5f : 1.4f, col);
+    UiRoundRing(x + w - ring * 2, cy - size * 0.36f, ring * 2, ring * 2, ring, thick, col);
     return w;
 }
 

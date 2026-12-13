@@ -8,7 +8,7 @@
 
 #include <xtl.h>
 
-enum { TEX_COVER = 0, TEX_BACKGROUND, TEX_BLURRED, TEX_CINEMA };   // TEX_CINEMA: the cover cut wide and blurred (the cinema view without fan art)
+enum { TEX_COVER = 0, TEX_BACKGROUND, TEX_BLURRED, TEX_CINEMA, TEX_FANART, TEX_GRADIENT };   // TEX_GRADIENT: the cover's colours, 2 x 3 (stretched: a gradient)   // TEX_CINEMA: the cover cut wide and blurred (the cinema view without fan art); TEX_FANART: the background picture as it is, for a card (Mosaico's)
 
 struct TexResult
 {
@@ -26,6 +26,8 @@ void TexRequest(DWORD titleId, int kind, int index, int blur);
 // Covers asked and not read yet dropped (the views moved on): those still shown are asked again.
 void TexDropCovers(void);
 int TexTake(TexResult *r);
+// A game's cover changed (picked again, scraped again): its copy in covers.pak is dropped.
+void TexCoverChanged(DWORD titleId);
 void TexResultFree(TexResult *r);
 // The texture of a result (DXT1 or RGBA), NULL when none.
 IDirect3DTexture9 *TexCreate(IDirect3DDevice9 *dev, const TexResult *r);

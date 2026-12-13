@@ -880,11 +880,11 @@ int FilesScreenInput(WORD b)
         {
             char path[300];
             PanePath(p, p->sel, path, sizeof(path));
-            if (strlen(path) > 4 && !_stricmp(path + strlen(path) - 4, ".xex"))
+            if ((strlen(path) > 4 && !_stricmp(path + strlen(path) - 4, ".xex")) || IsPackage(path))
             {
                 xb_audio_ui_sound(XB_SFX_LAUNCH);
                 UiImageFlush(LLDevice());
-                XLaunchNewImage(path, 0);
+                LaunchImage(path);
                 Toast("No se pudo iniciar");
             }
             else if (HubIsVideo(path))
@@ -1018,8 +1018,8 @@ void FilesScreenDraw(void)
 static const char *const s_rowNames[ROW_COUNT] = {
     "Regi\xC3\xB3n de portadas", "Idioma de los nombres", "Origen de los nombres", "Si no hay en esa regi\xC3\xB3n", "Traducir descripciones",
     "Al meter un disco",
-    "Fondo de cada juego", "Bajar fanart y capturas", "Oscurecer", "Desenfoque", "Movimiento lento (Ken Burns)", "Cambiar de imagen cada",
-    "Fondo animado encima", "Transici\xC3\xB3n", "Si no tiene",
+    "Fondo de cada juego", "Bajar fanart y capturas", "Oscurecer", "Movimiento lento (Ken Burns)", "Cambiar de imagen cada",
+    "Fondo animado encima", "Transici\xC3\xB3n", "Si no tiene fanart",
     "Fondo animado", "Color 1", "Color 2", "Color 3", "Velocidad del fondo",
     "M\xC3\xBAsica", "Pista", "Volumen de la m\xC3\xBAsica", "Siguiente pista",
     "Sonidos del men\xC3\xBA", "Estilo de sonidos", "Volumen de los sonidos",
@@ -1029,11 +1029,12 @@ static const char *const s_rowNames[ROW_COUNT] = {
     "Avisar de salas nuevas", "Avisar de partidas", "Avisar de jugadores conectados",
     "Estilo del inicio", "Servidor FTP", "Usuario del FTP", "Contrase\xC3\xB1" "a del FTP", "Puerto del FTP",
     "Idioma", "Orden",
+    "Desenfoque",
 };
 // Each row's LAIKA 64 icon (ll_icons.h).
 static const unsigned char s_rowIcons[ROW_COUNT] = {
     UI_ICON_GLOBE, UI_ICON_GLOBE, UI_ICON_INFO, UI_ICON_LAYOUT, UI_ICON_CHAT, UI_ICON_PLAY,
-    UI_ICON_FRAME, UI_ICON_HD, UI_ICON_SUN, UI_ICON_BLUR, UI_ICON_ARROWS_H, UI_ICON_CLOCK, UI_ICON_TEXTURE, UI_ICON_SMOOTH, UI_ICON_FRAME,
+    UI_ICON_FRAME, UI_ICON_HD, UI_ICON_SUN, UI_ICON_ARROWS_H, UI_ICON_CLOCK, UI_ICON_TEXTURE, UI_ICON_SMOOTH, UI_ICON_FRAME,
     UI_ICON_TEXTURE, UI_ICON_PALETTE, UI_ICON_PALETTE, UI_ICON_PALETTE, UI_ICON_CLOCK,
     UI_ICON_MUSIC, UI_ICON_LIST, UI_ICON_SPEAKERS, UI_ICON_PLAY,
     UI_ICON_SOUND, UI_ICON_SLIDERS, UI_ICON_SPEAKERS,
@@ -1043,6 +1044,7 @@ static const unsigned char s_rowIcons[ROW_COUNT] = {
     UI_ICON_FRIENDS, UI_ICON_PLAY, UI_ICON_PERSON,
     UI_ICON_LAYOUT, UI_ICON_SAVE, UI_ICON_PERSON, UI_ICON_EYE, UI_ICON_GLOBE,
     UI_ICON_GLOBE, UI_ICON_LIST,
+    UI_ICON_BLUR,
 };
 // What each row does: the box under the rows (as LAIKA 64's settings).
 static const char *const s_rowHelp[ROW_COUNT] = {
@@ -1055,12 +1057,11 @@ static const char *const s_rowHelp[ROW_COUNT] = {
     "El fondo detr\xC3\xA1s de la biblioteca cuando el juego elegido no tiene uno propio.",   // ROW_GAMEBG
     "Bajar fanart y capturas de ScreenScraper para usarlas de fondo. Ocupa algo m\xC3\xA1s de espacio.",   // ROW_EXTRAS
     "Cu\xC3\xA1nto se oscurece la imagen de fondo para que el texto se lea bien encima.",   // ROW_BGDIM
-    "Desenfoca la imagen de fondo para que no distraiga de las portadas.",   // ROW_BGBLUR
     "Un movimiento lento de acercamiento y desplazamiento sobre la imagen de fondo.",   // ROW_KENBURNS
     "Cada cu\xC3\xA1nto pasa a la siguiente imagen del juego (fanart y capturas). No cambiar deja una sola.",   // ROW_BGCYCLE
     "El fondo animado de LAUNCH dibujado por encima de la imagen del juego.",   // ROW_FXOVER
     "C\xC3\xB3mo se pasa de un fondo a otro al cambiar de juego.",   // ROW_BGTRANS
-    "Qu\xC3\xA9 se ve si el juego no tiene ninguna imagen: el fondo animado o su portada difuminada.",   // ROW_BGFALLBACK
+    "Qu\xC3\xA9 se ve si el juego no tiene fanart: un degradado con los colores de su portada, o nada (el fondo animado).",   // ROW_BGFALLBACK
     "El fondo animado de LAUNCH: los mismos efectos espaciales de LAIKA 64.",   // ROW_FX
     "Primer color del fondo animado. Los suyos deja los colores originales del efecto.",   // ROW_FXC1
     "Segundo color del fondo animado, para los efectos que mezclan colores.",   // ROW_FXC2
@@ -1099,6 +1100,7 @@ static const char *const s_rowHelp[ROW_COUNT] = {
     "El puerto del FTP: el 21 es el de siempre. Izquierda y derecha pasan por los habituales; A para escribir otro.",   // ROW_FTPPORT
     "El idioma de LAUNCH. Autom\xC3\xA1tico usa el de la consola.",   // ROW_LANG
     "En qu\xC3\xA9 orden suenan las pistas: en orden, aleatoria o repitiendo siempre la misma.",   // ROW_MUSICORDER
+    "Desenfoca la imagen de fondo para que no distraiga de las portadas.",   // ROW_BGBLUR
 };
 static int step(int v, int dir, int lo, int hi) { v += dir; return v < lo ? hi : v > hi ? lo : v; }
 static int clamp_step(int v, int dir, int lo, int hi) { v += dir; return v < lo ? lo : v > hi ? hi : v; }
@@ -1305,7 +1307,7 @@ static void row_value(int row, char *out, int size, int *swatch)
         break;
     case ROW_FXOVER: _snprintf(out, size - 1, "%s", s->fxOver == 0 ? L("No") : s->fxOver == 1 ? L("S\xC3\xAD, suave") : L("S\xC3\xAD")); break;
     case ROW_BGTRANS: _snprintf(out, size - 1, "%s", s->bgTransition == 0 ? L("Fundido") : s->bgTransition == 1 ? L("Fundido r\xC3\xA1pido") : L("Corte")); break;
-    case ROW_BGFALLBACK: _snprintf(out, size - 1, "%s", s->bgFallback ? L("Portada difuminada") : L("Fondo animado")); break;
+    case ROW_BGFALLBACK: _snprintf(out, size - 1, "%s", s->bgFallback ? L("Degradado de su portada") : L("Nada")); break;
     case ROW_FX: _snprintf(out, size - 1, "%s", FxName(s->bgEffect)); break;
     case ROW_FXC1: case ROW_FXC2: case ROW_FXC3:
         if (s->fxColor[row - ROW_FXC1]) *swatch = s->fxColor[row - ROW_FXC1];

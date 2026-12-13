@@ -36,8 +36,26 @@ static DWORD s_ffDecMs, s_ffWaitMs, s_ffGpu, s_ffCpu;   // DIAG: 5 s sums
 static D3DDevice *dev_lock(void) { return x360hw_lock(); }
 static void dev_lock_v(void) { dev_lock(); }
 
+// FFmpeg's VMX functions, the ones its self-test finds equal to C (not the loop filter: not bit-exact): once, on a
+// thread of its own from the start (it takes a few seconds; every decoder waits for it).
+static volatile LONG s_dspReady;   // 0 not yet, 1 testing, 2 done
+static DWORD WINAPI dsp_thread(LPVOID)
+{
+    ff_xbox_dsp_selftest(ff_log_line);
+    ff_xbox_vmx_flags = XVMX_ALL & ~XVMX_LOOPFILTER;
+    InterlockedExchange(&s_dspReady, 2);
+    return 0;
+}
+
 void TvGpuInit(IDirect3DDevice9 *dev)
 {
+    {
+        HANDLE t;
+        InterlockedExchange(&s_dspReady, 1);
+        t = CreateThread(NULL, 256 * 1024, dsp_thread, NULL, CREATE_SUSPENDED, NULL);
+        if (t) { XSetThreadProcessor(t, 5); SetThreadPriority(t, THREAD_PRIORITY_BELOW_NORMAL); ResumeThread(t); CloseHandle(t); }
+        else dsp_thread(NULL);
+    }
     // the device shared with x360hw's threads: held by the main loop, let go in UiPresent's pause (FFmpeg's VMX
     // self-test waits for the first video: it took the boot's last frames - Laika's flight to the menu)
     x360hw_init(dev);
@@ -51,14 +69,8 @@ struct FfDec { AVCodecContext *c; AVFrame *f; int gpu; };
 
 static int ff_open(FfDec *d)
 {
-    static volatile LONG tested;
-    if (!InterlockedExchange(&tested, 1))
-    {
-        // once, before the first decoder: FFmpeg's VMX functions, the ones its self-test finds equal to C (not the loop
-        // filter: not bit-exact)
-        ff_xbox_dsp_selftest(ff_log_line);
-        ff_xbox_vmx_flags = XVMX_ALL & ~XVMX_LOOPFILTER;
-    }
+    // (the VMX self-test, started at boot: waited for - two decoders once ran it at the same time and LAUNCH fell)
+    while (s_dspReady != 2) Sleep(10);
     d->c = avcodec_alloc_context3(&ff_h264_decoder);
     if (!d->c) return 0;
     d->c->thread_type = FF_THREAD_SLICE;

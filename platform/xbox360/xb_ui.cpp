@@ -617,6 +617,23 @@ void UiRoundRect(float x, float y, float w, float h, float r, D3DCOLOR top, D3DC
 
 void UiRect(float x, float y, float w, float h, D3DCOLOR color) { shape(x, y, w, h, 0.0f, 1.0f, 0.0f, color, color); }
 
+void UiRectH(float x, float y, float w, float h, D3DCOLOR left, D3DCOLOR right)
+{
+    // as shape() with no radius, its colours across: the padding's ends take the gradient on
+    float p[4], pad = 1.5f, hw = w * 0.5f, hh = h * 0.5f, k = w > 0 ? pad / w : 0.0f;
+    D3DCOLOR cl = lerp_color(left, right, -k), cr = lerp_color(left, right, 1.0f + k);
+    UiVtx *v;
+    if (!s_dev || w <= 0 || h <= 0) return;
+    p[0] = hw; p[1] = hh; p[2] = 0.0f; p[3] = 1.0f;
+    if (s_quads == UI_MAX_QUADS) flush();
+    v = &s_vtx[s_quads * 4];
+    vtx(&v[0], x - pad, y - pad, cl, -hw - pad, -hh - pad, 0.0f, 0.0f, p);
+    vtx(&v[1], x + w + pad, y - pad, cr, hw + pad, -hh - pad, 0.0f, 0.0f, p);
+    vtx(&v[2], x - pad, y + h + pad, cl, -hw - pad, hh + pad, 0.0f, 0.0f, p);
+    vtx(&v[3], x + w + pad, y + h + pad, cr, hw + pad, hh + pad, 0.0f, 0.0f, p);
+    s_quads++;
+}
+
 void UiRoundRing(float x, float y, float w, float h, float r, float thick, D3DCOLOR color)
 {
     shape(x, y, w, h, r, 1.0f, thick * 0.5f, color, color);
@@ -1911,9 +1928,18 @@ static void draw_line(int font, float size, float x, float baseline, D3DCOLOR co
     const char *end = s + n;
     u32 cps[UI_BIDI_MAX];
     int count = 0, rtl = 0, i;
-    p[0] = 2.0f * UI_ATLAS_SPREAD * k * range;
-    // Small text: a slightly heavier edge keeps it from looking thin on a TV.
-    p[1] = bias + (size < 24.0f ? (24.0f - size) * 0.03f : 0.0f);
+    if (range < 0)
+    {
+        // the shader's scale and offset as they are (a shadow: see UiTextShadowed)
+        p[0] = -range;
+        p[1] = bias;
+    }
+    else
+    {
+        p[0] = 2.0f * UI_ATLAS_SPREAD * k * range;
+        // Small text: a slightly heavier edge keeps it from looking thin on a TV.
+        p[1] = bias + (size < 24.0f ? (24.0f - size) * 0.03f : 0.0f);
+    }
     p[2] = 0.0f;
     p[3] = 1.0f;
     while (s < end)
@@ -1959,8 +1985,12 @@ float UiText(int font, float size, float x, float cy, D3DCOLOR color, const char
 float UiTextShadowed(int font, float size, float x, float cy, D3DCOLOR color, const char *text, int align)
 {
     text = TR(text);
-    text_impl(font, size, x, cy + size * 0.06f + 1.0f, with_alpha(D3DCOLOR_ARGB(170, 0, 0, 0), (float)(color >> 24) / 255.0f), text, align,
-              0.3f, 0.55f);
+    // The shadow from the distance field itself: clear at 0.25, full at 0.55 (the letters' edge is 0.5), whatever the
+    // size. LAIKA 64's (range 0.3 scaled by the size, plus small text's heavier edge) still had a third or more at the
+    // glyph's box edge on small text: each word sat in a dark rectangle over LAUNCH's light wallpapers. Lighter and
+    // nearer too (170, size * 0.06 + 1 drew a second outline under the titles).
+    text_impl(font, size, x, cy + size * 0.035f + 1.0f, with_alpha(D3DCOLOR_ARGB(140, 0, 0, 0), (float)(color >> 24) / 255.0f), text, align,
+              -3.33f, 0.83f);
     return text_impl(font, size, x, cy, color, text, align, 1.0f, 0.5f);
 }
 

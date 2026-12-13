@@ -15,5 +15,7 @@ void FanSet(int cpuPercent, int gpuPercent);
 void FanAuto(void);
 // Leaving LAUNCH: the SMC's own control again, only when LAUNCH set the fans (else nothing is sent).
 void FanRelease(void);
+// The console's model as the fans see it (one fan or two), in the log.
+void FanLogModel(void);
 
 #endif

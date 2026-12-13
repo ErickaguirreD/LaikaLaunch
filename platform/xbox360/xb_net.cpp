@@ -215,6 +215,8 @@ static long long server_secs(const char *host)
     return when;
 }
 
+extern "C" LONG __stdcall NtSetSystemTime(LARGE_INTEGER *newTime, LARGE_INTEGER *oldTime);   // (xboxkrnl)
+
 // Before the first connection: the console's clock checked against a server's (once a session).
 static void clock_fix(const char *host)
 {
@@ -225,6 +227,22 @@ static void clock_fix(const char *host)
         else if (mine < NET_CLOCK_FLOOR) s_clockOffset = NET_CLOCK_FLOOR - mine;
         if (s_clockOffset)
             H64_INFO("[net] the console's clock is %lld days off (%s): corrected", s_clockOffset / 86400, theirs ? "server's time" : "no server time");
+        if (s_clockOffset && theirs)
+        {
+            // the console's own clock set right too (as Aurora's time sync): the games started from here see the real
+            // date - with the clock in 2005 (a console that lost its power) some would not start
+            FILETIME ft;
+            LARGE_INTEGER now;
+            GetSystemTimeAsFileTime(&ft);
+            now.LowPart = ft.dwLowDateTime;
+            now.HighPart = (LONG)ft.dwHighDateTime;
+            now.QuadPart += s_clockOffset * 10000000LL;
+            if (NtSetSystemTime(&now, NULL) >= 0)
+            {
+                H64_INFO("[net] the console's clock set to the server's time");
+                s_clockOffset = 0;
+            }
+        }
     }
     InterlockedExchange(&s_clockState, 2);
 }

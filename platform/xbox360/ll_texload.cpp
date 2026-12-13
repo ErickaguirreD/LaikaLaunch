@@ -1,10 +1,13 @@
 // LAIKA Launch - pictures read off the drawing thread (see ll_texload.h).
 #include "ll_texload.h"
+#include "../../core/common/h64_log.h"
 
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <deque>
+#include <map>
+#include <vector>
 
 #include "../../core/common/h64_png.h"
 #include "ll_media.h"
@@ -115,6 +118,120 @@ static int newer(const char *a, const char *b)
 
 static void put32(unsigned char *p, int v) { p[0] = (unsigned char)(v >> 24); p[1] = (unsigned char)(v >> 16); p[2] = (unsigned char)(v >> 8); p[3] = (unsigned char)v; }
 static int get32(const unsigned char *p) { return (p[0] << 24) | (p[1] << 16) | (p[2] << 8) | p[3]; }
+
+// ---- Every cover in one file (as LAIKA 64's box art cache): game:\cache\covers.pak - "LLCP", the count, then per cover
+// its title ID, width, height, blocks' width and height (big-endian) and its DXT1 blocks. Read whole when the loader
+// starts: the home's covers come out of memory. One by one (three look-ups and a read each on a FAT32 drive) a Slim's
+// USB stick took 40 to 280 ms a cover - 13 s for 160, Canales filling in over its first seconds. Covers read or made
+// otherwise are added; it is written again once the loader has rested a moment. A cover changed (TexCoverChanged)
+// leaves it. The loader's thread only, but for TexCoverChanged (s_pakLock).
+struct PakCover { int w, h, dw, dh; std::vector<unsigned char> blocks; };
+static std::map<DWORD, PakCover> s_pak;
+static CRITICAL_SECTION s_pakLock;
+static volatile LONG s_pakDirty;
+static DWORD s_pakDirtyAt;
+#define PAK_PATH "game:\\cache\\covers.pak"
+
+static void pak_load(void)
+{
+    // one read of the whole file (a read per cover, through the C library's 4 KB buffer, took 7 s for 6.5 MB)
+    HANDLE h = CreateFileA(PAK_PATH, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN, NULL);
+    DWORD size, got = 0, pos = 8;
+    unsigned char *buf;
+    int n, i, kept = 0;
+    const DWORD t0 = GetTickCount();
+    if (h == INVALID_HANDLE_VALUE) return;
+    size = GetFileSize(h, NULL);
+    buf = size >= 8 && size < (64u << 20) ? (unsigned char *)malloc(size) : NULL;
+    if (buf && !(ReadFile(h, buf, size, &got, NULL) && got == size)) { free(buf); buf = NULL; }
+    CloseHandle(h);
+    if (!buf) return;
+    if (!memcmp(buf, "LLCP", 4))
+    {
+        n = get32(buf + 4);
+        EnterCriticalSection(&s_pakLock);
+        for (i = 0; i < n && pos + 20 <= size; i++)
+        {
+            const unsigned char *e = buf + pos;
+            const DWORD tid = (DWORD)get32(e);
+            const int w = get32(e + 4), hh = get32(e + 8), dw = get32(e + 12), dh = get32(e + 16);
+            size_t bytes;
+            if (w <= 0 || hh <= 0 || dw < w || dh < hh || dw > 2048 || dh > 2048) break;
+            bytes = (size_t)dw * dh / 2;
+            if (pos + 20 + bytes > size) break;
+            PakCover &c = s_pak[tid];
+            c.w = w; c.h = hh; c.dw = dw; c.dh = dh;
+            c.blocks.assign(e + 20, e + 20 + bytes);
+            pos += 20 + (DWORD)bytes;
+            kept++;
+        }
+        LeaveCriticalSection(&s_pakLock);
+    }
+    free(buf);
+    H64_INFO("[tex] %d covers from covers.pak in %u ms", kept, GetTickCount() - t0);
+}
+
+static void pak_write(void)
+{
+    std::map<DWORD, PakCover>::const_iterator it;
+    unsigned char head[20];
+    FILE *f = fopen(PAK_PATH ".tmp", "wb");
+    int ok = f != NULL;
+    if (!f) return;
+    EnterCriticalSection(&s_pakLock);
+    InterlockedExchange(&s_pakDirty, 0);
+    memcpy(head, "LLCP", 4);
+    put32(head + 4, (int)s_pak.size());
+    ok = ok && fwrite(head, 1, 8, f) == 8;
+    for (it = s_pak.begin(); ok && it != s_pak.end(); ++it)
+    {
+        put32(head, (int)it->first); put32(head + 4, it->second.w); put32(head + 8, it->second.h);
+        put32(head + 12, it->second.dw); put32(head + 16, it->second.dh);
+        ok = fwrite(head, 1, 20, f) == 20 && fwrite(&it->second.blocks[0], 1, it->second.blocks.size(), f) == it->second.blocks.size();
+    }
+    LeaveCriticalSection(&s_pakLock);
+    fclose(f);
+    if (ok)
+    {
+        DeleteFileA(PAK_PATH);
+        ok = MoveFileA(PAK_PATH ".tmp", PAK_PATH) != 0;
+    }
+    if (!ok) DeleteFileA(PAK_PATH ".tmp");
+}
+
+static int pak_take(DWORD titleId, TexResult *r)
+{
+    std::map<DWORD, PakCover>::const_iterator it;
+    int ok = 0;
+    EnterCriticalSection(&s_pakLock);
+    it = s_pak.find(titleId);
+    if (it != s_pak.end() && (r->dxt = (unsigned char *)malloc(it->second.blocks.size())) != NULL)
+    {
+        memcpy(r->dxt, &it->second.blocks[0], it->second.blocks.size());
+        r->w = it->second.w; r->h = it->second.h; r->dxtW = it->second.dw; r->dxtH = it->second.dh;
+        ok = 1;
+    }
+    LeaveCriticalSection(&s_pakLock);
+    return ok;
+}
+
+static void pak_put(DWORD titleId, const TexResult *r)
+{
+    EnterCriticalSection(&s_pakLock);
+    PakCover &c = s_pak[titleId];
+    c.w = r->w; c.h = r->h; c.dw = r->dxtW; c.dh = r->dxtH;
+    c.blocks.assign(r->dxt, r->dxt + (size_t)r->dxtW * r->dxtH / 2);
+    LeaveCriticalSection(&s_pakLock);
+    InterlockedExchange(&s_pakDirty, 1);
+    s_pakDirtyAt = GetTickCount();
+}
+
+void TexCoverChanged(DWORD titleId)
+{
+    EnterCriticalSection(&s_pakLock);
+    if (s_pak.erase(titleId)) { InterlockedExchange(&s_pakDirty, 1); s_pakDirtyAt = GetTickCount(); }
+    LeaveCriticalSection(&s_pakLock);
+}
 
 static int dxt_read(DWORD titleId, TexResult *r)
 {
@@ -227,6 +344,39 @@ static unsigned char *cinema_soft(const unsigned char *cover, int w, int h, int 
     return small;
 }
 
+// The cover's colours as a gradient: its average over a 2 x 3 grid, a little darker and more saturated (stretched over
+// the screen, the GPU's filtering blends them) - a game with no fan art.
+static unsigned char *cover_grid(const unsigned char *px, int w, int h)
+{
+    unsigned char *g = (unsigned char *)malloc(2 * 3 * 4);
+    int gx, gy, x, y;
+    if (!g) return NULL;
+    for (gy = 0; gy < 3; gy++)
+        for (gx = 0; gx < 2; gx++)
+        {
+            const int x0 = gx * w / 2, x1 = (gx + 1) * w / 2, y0 = gy * h / 3, y1 = (gy + 1) * h / 3;
+            unsigned long sum[3] = { 0, 0, 0 }, n = 0;
+            float c[3], mean;
+            int k;
+            for (y = y0; y < y1; y += 2)
+                for (x = x0; x < x1; x += 2)
+                {
+                    const unsigned char *p = px + ((size_t)y * w + x) * 4;
+                    sum[0] += p[0]; sum[1] += p[1]; sum[2] += p[2]; n++;
+                }
+            if (!n) n = 1;
+            for (k = 0; k < 3; k++) c[k] = (float)sum[k] / n;
+            mean = (c[0] + c[1] + c[2]) / 3.0f;
+            for (k = 0; k < 3; k++)
+            {
+                float v = (mean + (c[k] - mean) * 1.35f) * 0.72f;
+                g[(gy * 2 + gx) * 4 + k] = (unsigned char)(v < 0 ? 0 : v > 255 ? 255 : v);
+            }
+            g[(gy * 2 + gx) * 4 + 3] = 255;
+        }
+    return g;
+}
+
 static void load(const TexJob &j, TexResult *r)
 {
     int w = 0, h = 0;
@@ -237,14 +387,22 @@ static void load(const TexJob &j, TexResult *r)
     r->index = j.index;
     if (j.kind == TEX_COVER)
     {
-        if (dxt_read(j.titleId, r)) return;   // ready-made: nothing to read but the blocks
+        if (pak_take(j.titleId, r)) return;   // in covers.pak (memory)
+        if (dxt_read(j.titleId, r)) { pak_put(j.titleId, r); return; }   // ready-made: nothing to read but the blocks
         px = CoverLoad(j.titleId, &w, &h);
     }
-    else if (j.kind == TEX_BACKGROUND)
+    else if (j.kind == TEX_BACKGROUND || j.kind == TEX_FANART)
     {
         char file[128];
         bg_path(j.titleId, j.index, file, sizeof(file));
         px = RawLoad(file, &w, &h);
+    }
+    else if (j.kind == TEX_GRADIENT)
+    {
+        unsigned char *cover = CoverLoad(j.titleId, &w, &h);
+        if (cover) { r->rgba = cover_grid(cover, w, h); free(cover); }
+        if (r->rgba) { r->w = 2; r->h = 3; }
+        return;
     }
     else if (j.kind == TEX_CINEMA)
     {
@@ -275,17 +433,18 @@ static void load(const TexJob &j, TexResult *r)
     }
     // the small blurred cover, and the backgrounds: as they are (a background is stretched over the screen: DXT1's
     // 4x4 blocks showed, the cinema view's most)
-    if (j.kind == TEX_BLURRED || j.kind == TEX_BACKGROUND) { r->rgba = px; r->w = w; r->h = h; return; }
+    if (j.kind == TEX_BLURRED || j.kind == TEX_BACKGROUND || j.kind == TEX_FANART) { r->rgba = px; r->w = w; r->h = h; return; }
     r->dxt = dxt1_encode(px, w, h, &r->dxtW, &r->dxtH);
     r->w = w;
     r->h = h;
     if (!r->dxt) { r->rgba = px; return; }
     free(px);
-    if (j.kind == TEX_COVER) dxt_write(j.titleId, r);   // ready next time
+    if (j.kind == TEX_COVER) { dxt_write(j.titleId, r); pak_put(j.titleId, r); }   // ready next time
 }
 
 static DWORD WINAPI tex_thread(LPVOID)
 {
+    pak_load();   // first: the covers asked meanwhile wait for it (one read beats a file each)
     for (;;)
     {
         TexJob j;
@@ -294,7 +453,13 @@ static DWORD WINAPI tex_thread(LPVOID)
         have = !s_jobs.empty();
         if (have) { j = s_jobs.front(); s_jobs.pop_front(); }
         LeaveCriticalSection(&s_lock);
-        if (!have) { WaitForSingleObject(s_wake, INFINITE); continue; }
+        if (!have)
+        {
+            // rested: covers.pak written again when covers were added or changed (3 s after the last one)
+            if (s_pakDirty && GetTickCount() - s_pakDirtyAt >= 3000) { pak_write(); continue; }
+            WaitForSingleObject(s_wake, s_pakDirty ? 1000 : INFINITE);
+            continue;
+        }
         {
             TexResult r;
             load(j, &r);
@@ -309,6 +474,7 @@ void TexStart(void)
 {
     HANDLE t;
     InitializeCriticalSection(&s_lock);
+    InitializeCriticalSection(&s_pakLock);
     s_wake = CreateEvent(NULL, FALSE, FALSE, NULL);
     t = CreateThread(NULL, 64 * 1024, tex_thread, NULL, CREATE_SUSPENDED, NULL);
     if (t)

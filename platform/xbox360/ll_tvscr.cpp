@@ -46,6 +46,7 @@ static CRITICAL_SECTION s_lock;
 static int s_started;
 static TvList s_lists[TV_LISTS];
 static int s_listN, s_listSel, s_listShown = -1;
+static int s_plutoMode = -1;   // 1: opened as Pluto TV (its lists only), 0: as TV (the others); -1 not chosen yet (TV)
 static TvChannel *s_ch;                      // the list loaded (its channels)
 static int s_chN;
 static volatile LONG s_loadState;            // 0 nothing, 1 loading, 2 loaded, 3 failed
@@ -340,6 +341,14 @@ static void lists_build(void)
             l->kind = TL_URL;
         }
         fclose(f);
+    }
+    {
+        // LAIKA Media's two sections: Pluto TV keeps only its lists (they worked without a fault), TV all the others
+        const int pluto = s_plutoMode == 1;
+        int k, n = 0;
+        for (k = 0; k < s_listN; k++)
+            if ((s_lists[k].pluto != 0) == pluto) s_lists[n++] = s_lists[k];
+        s_listN = n;
     }
 }
 
@@ -896,6 +905,17 @@ int TvSearch(const char *q, TvHit *out, int max, int *loading)
     return n;
 }
 
+void TvScreenOpenMode(int pluto)
+{
+    if (pluto != s_plutoMode)
+    {
+        // the other section: its first list (the lists' places are not the same)
+        s_plutoMode = pluto;
+        s_listShown = -1;
+    }
+    TvScreenOpen();
+}
+
 void TvScreenOpen(void)
 {
     tv_init();
@@ -1039,11 +1059,12 @@ int TvScreenInput(WORD b)
     {
         // the lists, in the channels' place (the last one: "Añadir lista")
         if (b & XINPUT_GAMEPAD_B) { s_focus = 0; return 0; }
-        if ((b & XINPUT_GAMEPAD_DPAD_DOWN) && s_listSel < s_listN) s_listSel++;
+        const int addRow = s_plutoMode != 1;   // (Pluto TV: no "Añadir lista" - the lists added are TV's)
+        if ((b & XINPUT_GAMEPAD_DPAD_DOWN) && s_listSel < s_listN - 1 + addRow) s_listSel++;
         if ((b & XINPUT_GAMEPAD_DPAD_UP) && s_listSel > 0) s_listSel--;
         if (b & XINPUT_GAMEPAD_A)
         {
-            if (s_listSel == s_listN) keyboard(1);
+            if (s_listSel == s_listN) { if (addRow) keyboard(1); }
             else list_pick(s_listSel);
         }
         if ((b & XINPUT_GAMEPAD_X) && s_listSel < s_listN && s_lists[s_listSel].kind == TL_URL)
@@ -1381,11 +1402,12 @@ void TvScreenDraw(void)
     {
         float y = ry + 16;
         UiText(UI_BOLD, 18, cx, ry + 14, COL_TEXT, L("Listas de canales"), UI_LEFT);
-        for (i = 0; i <= s_listN && i < 10; i++)
+        const int addRow = s_plutoMode != 1;
+        for (i = 0; i < s_listN + addRow && i < 10; i++)
         {
             const int k = s_listSel > 8 ? i + s_listSel - 8 : i, sel = k == s_listSel;
             float yy = y + 28 + i * 50;
-            if (k > s_listN) break;
+            if (k >= s_listN + addRow) break;
             if (sel) DrawSelectRow(cx - 8, yy, 2 * cw + gap + 8, 46);
             else UiRoundRect(cx - 8, yy, 2 * cw + gap + 8, 46, 12, D3DCOLOR_ARGB(200, 26, 28, 40), D3DCOLOR_ARGB(200, 26, 28, 40));
             if (k == s_listN) UiText(UI_REGULAR, 15, cx + 8, yy + 23, sel ? COL_TEXT : COL_DIM, L("+  A\xC3\xB1" "adir lista"), UI_LEFT);

@@ -25,6 +25,10 @@ extern Settings g_settings;
 IDirect3DDevice9 *LLDevice(void);
 
 void Toast(const char *text);
+// Starts a title: an .xex or a package (Games on Demand, Arcade); returns only when it did not start (main.cpp).
+void LaunchImage(const char *path);
+// A package (Games on Demand, Arcade): an STFS file ("CON ", "LIVE", "PIRS") (main.cpp).
+int IsPackage(const char *path);
 // A highlight gliding to (x, y, w, h) instead of jumping; `id` names it (main.cpp).
 void GlideRect(int id, float *x, float *y, float *w, float *h);
 // The selection's ring and the accent, in the borders' colour.
@@ -54,7 +58,7 @@ void FilesScreenOpen(void);
 enum
 {
     ROW_REGION = 0, ROW_NAMELANG, ROW_NAMESRC, ROW_FALLBACK, ROW_TRANSDESC, ROW_DISC,
-    ROW_GAMEBG, ROW_EXTRAS, ROW_BGDIM, ROW_BGBLUR, ROW_KENBURNS, ROW_BGCYCLE, ROW_FXOVER, ROW_BGTRANS, ROW_BGFALLBACK,
+    ROW_GAMEBG, ROW_EXTRAS, ROW_BGDIM, ROW_KENBURNS, ROW_BGCYCLE, ROW_FXOVER, ROW_BGTRANS, ROW_BGFALLBACK,
     ROW_FX, ROW_FXC1, ROW_FXC2, ROW_FXC3, ROW_FXSPEED,
     ROW_MUSIC, ROW_TRACK, ROW_MUSICVOL, ROW_SKIP,
     ROW_SFX, ROW_SFXSTYLE, ROW_SFXVOL,
@@ -62,6 +66,7 @@ enum
     ROW_NROOMS, ROW_NGAMES, ROW_NPLAYERS,
     ROW_HOMESTYLE, ROW_FTP, ROW_FTPUSER, ROW_FTPPASS, ROW_FTPPORT,
     ROW_LANG, ROW_MUSICORDER,
+    ROW_BGBLUR,   // (in no page since 2026-12: the background is never blurred; kept last, out of the groups' ranges)
     ROW_COUNT
 };
 // A row shown as a switch: 1 on, 0 off (-1: not a switch); a row shown as a bar: its level 0..1 (0: not a bar).

@@ -19,8 +19,9 @@ static void fan_message(unsigned char command, unsigned char value)
     HalSendSMCMessage(msg, NULL);
 }
 
-// A Slim (Trinity, Corona, Winchester: the SMC's major version 5 and up) has one fan, on the CPU's command: the
-// Fat's GPU fan command is not sent to it.
+// A Slim (Trinity, Corona, Winchester) has one fan. The board is the high digit of the SMC version's second byte (5
+// and up: a Slim; a Jasper answered 12 41 02 03, a Corona 12 62 02 05). Both commands are sent to it too: a Corona
+// sent only the CPU's (0x94) did not speed up: its one fan follows the GPU's (0x89).
 static int is_slim(void)
 {
     static int known = -1;
@@ -31,8 +32,8 @@ static int is_slim(void)
         memset(out, 0, sizeof(out));
         in[0] = 0x12;
         HalSendSMCMessage(in, out);
-        known = (out[2] & 0x0F) >= 5;
-        H64_INFO("[fan] %s (SMC %d.%d)", known ? "Slim: one fan" : "Fat: two fans", out[2], out[3]);
+        known = (out[1] >> 4) >= 5;
+        H64_INFO("[fan] %s (SMC %02X %d.%d)", known ? "Slim: one fan" : "Fat: two fans", out[1], out[2], out[3]);
     }
     return known;
 }
@@ -47,9 +48,10 @@ static unsigned char fan_value(int percent)
 void FanSet(int cpuPercent, int gpuPercent)
 {
     const int slim = is_slim();
-    if (slim && gpuPercent > cpuPercent) cpuPercent = gpuPercent;   // (its one fan: the faster of the two)
+    if (slim && gpuPercent > cpuPercent) cpuPercent = gpuPercent;   // (its one fan: the faster of the two, on both)
+    if (slim) gpuPercent = cpuPercent;
     fan_message(0x94, fan_value(cpuPercent));
-    if (!slim) fan_message(0x89, fan_value(gpuPercent));
+    fan_message(0x89, fan_value(gpuPercent));
     s_touched = 1;
     H64_INFO("[fan] CPU %d %%, GPU %d %%", cpuPercent, gpuPercent);
 }
@@ -57,9 +59,11 @@ void FanSet(int cpuPercent, int gpuPercent)
 void FanAuto(void)
 {
     fan_message(0x94, 0x7F);
-    if (!is_slim()) fan_message(0x89, 0x7F);
+    fan_message(0x89, 0x7F);
     H64_INFO("[fan] automatic");
 }
+
+void FanLogModel(void) { is_slim(); }
 
 void FanRelease(void)
 {
