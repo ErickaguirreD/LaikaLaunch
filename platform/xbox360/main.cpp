@@ -134,6 +134,90 @@ void LaunchImage(const char *path)
     H64_ERROR("[launch] XLaunchNewImage(%s) returned", path);
 }
 
+// Internet for every title started after LAUNCH (YouTube, Xuper360, Orbita...): homebrew without
+// XEX_PRIVILEGE_INSECURE_SOCKETS gets no connection outside Xbox Live. Aurora's Nova plugin answers "yes" to that
+// privilege for every title, so the apps only worked after opening Aurora. We do the same in the kernel's
+// XexCheckExecutablePrivilege (ordinal 404): its first instruction branches to a stub in the zero padding after the
+// kernel's .text - privilege 6 returns 1, anything else runs the original mflr and goes back. It lasts until the
+// console is turned off; a second start of LAUNCH finds it in place.
+static void NetForAllTitles(void)
+{
+    const DWORD KBASE = 0x80040000, MFLR_R12 = 0x7D8802A6;
+    HANDLE krnl = NULL;
+    PVOID at = NULL;
+    if (XexGetModuleHandle("xboxkrnl.exe", &krnl) < 0 || !krnl || XexGetProcedureAddress(krnl, 404, &at) < 0 || !at)
+    {
+        H64_ERROR("[net] no XexCheckExecutablePrivilege");
+        return;
+    }
+    const DWORD fn = (DWORD)at;
+    const BYTE *pe = (const BYTE *)KBASE;
+    if (pe[0] != 'M' || pe[1] != 'Z') return;
+    const DWORD peo = pe[0x3C] | pe[0x3D] << 8 | pe[0x3E] << 16 | pe[0x3F] << 24;
+    const BYTE *nt = pe + peo;
+    const int sections = nt[6] | nt[7] << 8, optSize = nt[20] | nt[21] << 8;
+    DWORD textEnd = 0;
+    int i;
+    for (i = 0; i < sections; i++)
+    {
+        const BYTE *s = nt + 24 + optSize + 40 * i;
+        const DWORD vsize = s[8] | s[9] << 8 | s[10] << 16 | s[11] << 24, rva = s[12] | s[13] << 8 | s[14] << 16 | s[15] << 24;
+        if (!memcmp(s, ".text", 6) && fn >= KBASE + rva && fn < KBASE + rva + vsize) textEnd = KBASE + rva + vsize;
+    }
+    if (!textEnd) return;
+    // The last 64 bytes of the 64 KB page that holds the end of .text: mapped and executable, nothing in them.
+    DWORD *cave = (DWORD *)(((textEnd + 0xFFFF) & ~0xFFFF) - 0x40);
+    DWORD *entry = (DWORD *)fn;
+    const DWORD branch = 0x48000000 | (((DWORD)cave - fn) & 0x03FFFFFC);
+    const DWORD stub[10] = {
+        0x2B030006,                                                      // cmplwi cr6, r3, 6
+        0x409A000C,                                                      // bne cr6, +12
+        0x38600001,                                                      // li r3, 1
+        0x4E800020,                                                      // blr
+        MFLR_R12,                                                        // mflr r12 (the original first instruction)
+        0x48000000 | ((fn + 4 - (DWORD)&cave[5]) & 0x03FFFFFC),          // b fn+4
+        // cave[6]: icache flush of the line at r3, called once below for the patched entry.
+        0x7C001FAC,                                                      // icbi 0, r3
+        0x7C0004AC,                                                      // sync
+        0x4C00012C,                                                      // isync
+        0x4E800020,                                                      // blr
+    };
+    if (*entry == branch && !memcmp(cave, stub, 6 * 4))
+    {
+        H64_INFO("[net] insecure sockets for every title: already on");
+        return;
+    }
+    for (i = 0; i < 16; i++)
+        if (cave[i])
+        {
+            H64_ERROR("[net] kernel padding at %08X is in use: not patched", (DWORD)cave);
+            return;
+        }
+    if (*entry != MFLR_R12 || (DWORD)cave - fn >= 0x02000000)
+    {
+        H64_ERROR("[net] XexCheckExecutablePrivilege at %08X starts with %08X: not patched", fn, *entry);
+        return;
+    }
+    __try
+    {
+        typedef void (*Flush)(const void *line);
+        memcpy(cave, stub, sizeof(stub));
+        __dcbst(0, cave);
+        __dcbst(32, cave);
+        __sync();
+        *entry = branch;
+        __dcbst(0, entry);
+        __sync();
+        ((Flush)&cave[6])(entry);
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER)
+    {
+        H64_ERROR("[net] kernel code is not writable: not patched");
+        return;
+    }
+    H64_INFO("[net] insecure sockets for every title: on (%08X -> %08X)", fn, (DWORD)cave);
+}
+
 static void MountDrives(void)
 {
     static const char *const map[][2] = {
@@ -230,6 +314,50 @@ static void remember_selection(void)
 static int s_manualLib;   // a scan or a scrape asked by hand (Escanear, a game scraped again): the music waits for it
 static DWORD s_manualAt;
 static void manual_lib(void) { s_manualLib = 1; s_manualAt = GetTickCount(); }
+
+// ---- Sections (a path's, a game's by hand): CAT_* + 1, 0 automatic ----
+// The next / previous section in the order they are offered (GamesSectionAt).
+static int sec_step(int section, int dir)
+{
+    int i;
+    for (i = 0; i <= CAT_COUNT && GamesSectionAt(i) != section; i++) {}
+    if (i > CAT_COUNT) i = 0;
+    return GamesSectionAt((i + dir + CAT_COUNT + 1) % (CAT_COUNT + 1));
+}
+// A section's chip (its dot and name), its right edge at `right`; its width.
+static float sec_chip(float right, float cy, int section)
+{
+    const char *name = L(GamesSectionName(section));
+    const DWORD rgb = GamesSectionColour(section);
+    const float w = UiTextWidth(UI_BOLD, 13, name) + 30, x = right - w;
+    UiRoundRect(x, cy - 12, w, 24, 12, 0x37000000 | rgb, 0x37000000 | rgb);
+    UiRoundRing(x, cy - 12, w, 24, 12, 1, 0xFF000000 | rgb);
+    UiCircle(x + 12, cy, 3.5f, 0xFF000000 | rgb);
+    UiText(UI_BOLD, 13, x + 21, cy, COL_TEXT, name, UI_LEFT);
+    return w;
+}
+// A small < or > (left and right change it).
+static void sec_chevron(float cx, float cy, int right)
+{
+    const float d = right ? 1.0f : -1.0f;
+    UiLine(cx - 3 * d, cy - 6, cx + 3 * d, cy, 2.5f, COL_TEXT);
+    UiLine(cx + 3 * d, cy, cx - 3 * d, cy + 6, 2.5f, COL_TEXT);
+}
+// Every game's section again (a path's section changed, or a game's by hand): by hand, else its path's, else found.
+static void games_resection(void)
+{
+    int i;
+    for (i = 0; i < (int)s_games.size(); i++)
+    {
+        Game &g = s_games[i];
+        const int sec = GamesPathSection(s_paths, g.path);
+        if (GamesIsDisc(&g)) continue;
+        g.cat = g.catHand ? g.catHand - 1 : sec ? sec - 1 : g.catAuto;
+    }
+    remember_selection();
+    GamesSave(s_games);
+    build_view();
+}
 
 static void scrape_new(int all)
 {
@@ -779,7 +907,12 @@ static Game *find_game(const char *path)
 
 void GameEdited(Game *g, int what)
 {
-    if (what & (EDIT_NAME | EDIT_HIDE)) { remember_selection(); build_view(); }
+    if (what & EDIT_SECTION)
+    {
+        const int sec = GamesPathSection(s_paths, g->path);
+        g->cat = g->catHand ? g->catHand - 1 : sec ? sec - 1 : g->catAuto;
+    }
+    if (what & (EDIT_NAME | EDIT_HIDE | EDIT_SECTION)) { remember_selection(); build_view(); }
     if (what & EDIT_COVER) cover_forget(s_dev, g->titleId);
     if (what & (EDIT_BACKGROUND | EDIT_COVER)) s_bgDirty = 1;
     if (what & EDIT_RESCRAPE)
@@ -2502,6 +2635,7 @@ static void temps_tick(void)
     s_tempHist[s_tempPos][1] = gpu;
     s_tempPos = (s_tempPos + 1) % 300;
     if (s_tempCount < 300) s_tempCount++;
+    if (s_tempPos % 60 == 0) H64_DEBUG("[temp] CPU %.0f C  GPU %.0f C  RAM %.0f C  fans %s", cpu, gpu, mem, g_settings.fanMode ? "manual" : "auto");
     if (!g_settings.fanMode || !g_settings.fanSafety) { s_fanHot = 0; return; }
     if (!s_fanHot && (cpu >= g_settings.tempWarn || gpu >= g_settings.tempWarn))
     {
@@ -3577,28 +3711,35 @@ static int scan_input(WORD b)
     if (s_scanPop)
     {
         ScanPath &sp = s_paths[s_scanSel];
-        if (b & XINPUT_GAMEPAD_DPAD_DOWN) s_scanPopSel = (s_scanPopSel + 1) % 4;
-        if (b & XINPUT_GAMEPAD_DPAD_UP) s_scanPopSel = (s_scanPopSel + 3) % 4;
+        if (b & XINPUT_GAMEPAD_DPAD_DOWN) s_scanPopSel = (s_scanPopSel + 1) % 5;
+        if (b & XINPUT_GAMEPAD_DPAD_UP) s_scanPopSel = (s_scanPopSel + 4) % 5;
         if (b & XINPUT_GAMEPAD_B) { s_scanPop = 0; return 0; }
         if (s_scanPopSel == 0 && (b & (XINPUT_GAMEPAD_A | XINPUT_GAMEPAD_DPAD_LEFT | XINPUT_GAMEPAD_DPAD_RIGHT)))
         {
             sp.content = !sp.content;
             GamesSavePaths(s_paths);
         }
-        else if (s_scanPopSel == 1 && !sp.content && (b & (XINPUT_GAMEPAD_A | XINPUT_GAMEPAD_DPAD_LEFT | XINPUT_GAMEPAD_DPAD_RIGHT)))
+        else if (s_scanPopSel == 1 && (b & (XINPUT_GAMEPAD_A | XINPUT_GAMEPAD_DPAD_LEFT | XINPUT_GAMEPAD_DPAD_RIGHT)))
+        {
+            // its section: the games already found there move at once (no scan)
+            sp.section = sec_step(sp.section, (b & XINPUT_GAMEPAD_DPAD_LEFT) ? -1 : 1);
+            GamesSavePaths(s_paths);
+            games_resection();
+        }
+        else if (s_scanPopSel == 2 && !sp.content && (b & (XINPUT_GAMEPAD_A | XINPUT_GAMEPAD_DPAD_LEFT | XINPUT_GAMEPAD_DPAD_RIGHT)))
         {
             sp.depth += b & XINPUT_GAMEPAD_DPAD_LEFT ? -1 : 1;
             if (sp.depth < 0) sp.depth = 5;
             if (sp.depth > 5) sp.depth = 0;
             GamesSavePaths(s_paths);
         }
-        else if (s_scanPopSel == 2 && (b & XINPUT_GAMEPAD_A))
+        else if (s_scanPopSel == 3 && (b & XINPUT_GAMEPAD_A))
         {
             paths_changed();
             s_scanPop = 0;
             Toast("Escaneando" UI_CH_ELLIPSIS);
         }
-        else if (s_scanPopSel == 3 && (b & XINPUT_GAMEPAD_A))
+        else if (s_scanPopSel == 4 && (b & XINPUT_GAMEPAD_A))
         {
             s_paths.erase(s_paths.begin() + s_scanSel);
             paths_changed();
@@ -3685,12 +3826,13 @@ static void draw_scan(void)
         }
         if (i == s_scanSel) DrawSelectRow(48, y, 700, 44);
         else UiPanel(48, y, 700, 44, 10);
-        UiTextFit(i == s_scanSel ? UI_BOLD : UI_REGULAR, 15, 430, s_paths[i].path, text, sizeof(text));
+        UiTextFit(i == s_scanSel ? UI_BOLD : UI_REGULAR, 15, 320, s_paths[i].path, text, sizeof(text));
         UiText(i == s_scanSel ? UI_BOLD : UI_REGULAR, 15, 70, y + 22, COL_TEXT, text, UI_LEFT);
         if (s_paths[i].content) strcpy(text, "GOD / Arcade");
         else _snprintf(text, sizeof(text) - 1, L("Carpetas  " UI_CH_MIDDOT "  %d niveles"), s_paths[i].depth);
         text[sizeof(text) - 1] = 0;
-        UiText(UI_REGULAR, 13, 520, y + 22, COL_DIM, text, UI_LEFT);
+        UiText(UI_REGULAR, 13, 404, y + 22, COL_DIM, text, UI_LEFT);
+        sec_chip(700, y + 22, s_paths[i].section);
         _snprintf(text, sizeof(text) - 1, "%d", path_games(s_paths[i]));
         text[sizeof(text) - 1] = 0;
         UiText(UI_BOLD, 15, 732, y + 22, COL_TEXT, text, UI_RIGHT);
@@ -3699,24 +3841,29 @@ static void draw_scan(void)
 
     if (s_scanPop && s_scanSel < (int)s_paths.size())
     {
-        static const char *const rows[4] = { "Tipo", "Niveles de subcarpetas", "Escanear ahora", "Quitar esta ruta" };
+        static const char *const rows[5] = { "Tipo", "Secci\xC3\xB3n", "Niveles de subcarpetas", "Escanear ahora", "Quitar esta ruta" };
         const ScanPath &sp = s_paths[s_scanSel];
-        UiPanel(790, 150, 442, 260, 16);
-        UiRoundRing(790, 150, 442, 260, UiPanelRadius(16), 1, AccentColor(140));
+        UiPanel(790, 150, 442, 270, 16);
+        UiRoundRing(790, 150, 442, 270, UiPanelRadius(16), 1, AccentColor(140));
         UiTextFit(UI_BOLD, 16, 400, sp.path, text, sizeof(text));
         UiText(UI_BOLD, 16, 812, 176, COL_TEXT, text, UI_LEFT);
-        for (i = 0; i < 4; i++)
+        for (i = 0; i < 5; i++)
         {
-            float ry = 200 + i * 50.0f;
-            if (i == s_scanPopSel) DrawSelectRow(802, ry, 418, 44);
-            UiText(i == s_scanPopSel ? UI_BOLD : UI_REGULAR, 15, 826, ry + 22, i == 3 ? D3DCOLOR_ARGB(255, 240, 120, 110) : COL_TEXT, rows[i], UI_LEFT);
-            if (i == 0) UiText(UI_BOLD, 14, 1204, ry + 22, COL_TEXT, sp.content ? "GOD / Arcade" : "Carpetas", UI_RIGHT);
+            float ry = 196 + i * 44.0f;
+            if (i == s_scanPopSel) DrawSelectRow(802, ry, 418, 40);
+            UiText(i == s_scanPopSel ? UI_BOLD : UI_REGULAR, 15, 826, ry + 20, i == 4 ? D3DCOLOR_ARGB(255, 240, 120, 110) : COL_TEXT, rows[i], UI_LEFT);
+            if (i == 0) UiText(UI_BOLD, 14, 1204, ry + 20, COL_TEXT, sp.content ? "GOD / Arcade" : "Carpetas", UI_RIGHT);
             if (i == 1)
+            {
+                const float w = sec_chip(1190, ry + 20, sp.section);
+                if (i == s_scanPopSel) { sec_chevron(1204, ry + 20, 1); sec_chevron(1190 - w - 12, ry + 20, 0); }
+            }
+            if (i == 2)
             {
                 if (sp.content) strcpy(text, "-");
                 else _snprintf(text, sizeof(text) - 1, "%d", sp.depth);
                 text[sizeof(text) - 1] = 0;
-                UiText(UI_BOLD, 14, 1204, ry + 22, sp.content ? COL_DIM : COL_TEXT, text, UI_RIGHT);
+                UiText(UI_BOLD, 14, 1204, ry + 20, sp.content ? COL_DIM : COL_TEXT, text, UI_RIGHT);
             }
         }
     }
@@ -5476,6 +5623,13 @@ static void launch(IDirect3DDevice9 *dev, Game *g)
 {
     if (!s_pinPass && ParentalNeeds(PA_PLAY, g->path)) { s_pinGame = g; PinOpen(PA_PLAY, g, 0); return; }
     s_pinPass = 0;
+    if (!GamesIsDisc(g))
+    {
+        // a missing or empty file (a copy that failed: a 0-byte default.xex) says so instead of the console's silence
+        WIN32_FILE_ATTRIBUTE_DATA fa;
+        if (!GetFileAttributesExA(g->path, GetFileExInfoStandard, &fa)) { H64_ERROR("[launch] %s: not found", g->path); Toast("No se encuentra el archivo del juego"); return; }
+        if (!fa.nFileSizeLow && !fa.nFileSizeHigh) { H64_ERROR("[launch] %s: 0 bytes", g->path); Toast("El archivo est\xC3\xA1 vac\xC3\xAD" "o (0 bytes): vuelve a copiarlo"); return; }
+    }
     g->plays++;
     g->lastPlayed = GamesNow();
     GamesSave(s_games);
@@ -5519,7 +5673,12 @@ static void apply_worker(IDirect3DDevice9 *dev)
                 g.name[sizeof(g.name) - 1] = 0;
                 GamesCleanName(g.name);
             }
-            g.cat = r.cat;
+            {
+                // the scraper's section for it, unless its path or a hand chose one
+                const int sec = GamesPathSection(s_paths, g.path);
+                g.catAuto = r.cat;
+                g.cat = g.catHand ? g.catHand - 1 : sec ? sec - 1 : g.catAuto;
+            }
             if (r.newBackground && g.titleId == s_bg.titleId) s_bgDirty = 1;
             if (g.titleId == s_infoTid) s_infoTid = 0xFFFFFFFF;   // read again (the information may be new)
             g.scraped = r.scraped;
@@ -5932,6 +6091,7 @@ int __cdecl main()
     h64_log_set_sink(file_sink);
     H64_INFO("[main] LAIKA Launch %s", H64_VERSION_STRING);
     MountDrives();
+    NetForAllTitles();
     BackupApplyPending();   // a restore staged before the restart
 
     SettingsLoad(&g_settings);

@@ -7,7 +7,7 @@
 #include "ll_games.h"
 
 // What changed in a game (GameEdited's `what`, main.cpp).
-enum { EDIT_NAME = 1, EDIT_COVER = 2, EDIT_BACKGROUND = 4, EDIT_RESCRAPE = 8, EDIT_HIDE = 16 };
+enum { EDIT_NAME = 1, EDIT_COVER = 2, EDIT_BACKGROUND = 4, EDIT_RESCRAPE = 8, EDIT_HIDE = 16, EDIT_SECTION = 32 };   // EDIT_SECTION: catHand
 void GameEdited(Game *g, int what);
 // A media result not the options' own (main.cpp's background cycle: ids from 0x01000000); frees its pixels.
 struct MediaResult;

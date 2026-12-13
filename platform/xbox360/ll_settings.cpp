@@ -160,7 +160,6 @@ void SettingsLoad(Settings *s)
         else if (!strcmp(line, "homestyle")) s->homeStyle = clampi(v, 0, HOME_COUNT - 1);
         else if (!strcmp(line, "homehide")) s->homeHide = clampi(v, 0, 0xFF);
         else if (!strcmp(line, "starttab")) s->startTab = clampi(v, 0, 5);
-        else if (!strcmp(line, "tvnowarn")) s->tvNoWarn = v ? 1 : 0;
         else if (!strcmp(line, "lang")) s->lang = LangFromCode(eq);
         else if (!strcmp(line, "ftp")) s->ftpOn = v ? 1 : 0;
         else if (!strcmp(line, "ftpport")) s->ftpPort = clampi(v, 1, 65535);
@@ -274,7 +273,7 @@ void SettingsSave(const Settings *s)
         int k;
         fprintf(f, "lang=%s\n", s->lang >= 0 ? LangCode(s->lang) : "auto");
         fprintf(f, "mediavolume=%d\ncontentlang=%d\nvideofit=%d\n", s->mediaVolume, s->contentLang, s->videoFit);
-        fprintf(f, "homehide=%d\nstarttab=%d\ntvnowarn=%d\n", s->homeHide, s->startTab, s->tvNoWarn);
+        fprintf(f, "homehide=%d\nstarttab=%d\n", s->homeHide, s->startTab);
         fprintf(f, "wall=%d\nwallfile=%s\nwallfit=%d\nwallsecs=%d\nwalltrans=%d\nwallshuffle=%d\nwalldim=%d\nmusicorder=%d\n", s->wallOn, s->wallFile,
                 s->wallFit, s->wallSecs, s->wallTrans, s->wallShuffle, s->wallDim, s->musicOrder);
         fprintf(f, "tabviews=");

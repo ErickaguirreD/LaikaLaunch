@@ -58,7 +58,6 @@ struct Settings
     int menuStyle;          // MENUSTYLE_*: START's look
     int weatherChip;        // the weather next to the clock
     int homeStyle;          // HOME_*: the home's look (BACK on it changes it)
-    int tvNoWarn;           // LAIKA Media: TV's experimental warning not shown again (X in it)
     int startTab;           // what opens at start: 0 the home, else a library tab (main.cpp TAB_*: Xbox 360 .. Emuladores)
     int homeHide;           // the home's sections hidden (START > Interfaz), a bit per DOCK_* (main.cpp); one always stays
     int lang;               // LANG_* (ll_lang.h); -1 the console's

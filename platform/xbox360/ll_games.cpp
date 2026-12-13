@@ -59,7 +59,16 @@ void GamesLoadPaths(std::vector<ScanPath> *out)
             bar = strchr(line + 5, '|');
             if (bar)
             {
+                char *sec;
                 *bar++ = 0;
+                sec = strchr(bar, '|');
+                if (sec)
+                {
+                    int k;
+                    *sec++ = 0;
+                    for (k = 1; k <= CAT_COUNT; k++)
+                        if (!_stricmp(sec, GamesSectionKey(k))) p.section = k;
+                }
                 if (!_stricmp(bar, "content")) p.content = 1;
                 else p.depth = atoi(bar);
             }
@@ -88,17 +97,69 @@ void GamesLoadPaths(std::vector<ScanPath> *out)
     }
 }
 
+const char *GamesSectionKey(int section)
+{
+    static const char *const keys[CAT_COUNT] = { "360", "arcade", "apps", "emu", "xbox" };   // CAT_* order
+    return section >= 1 && section <= CAT_COUNT ? keys[section - 1] : "";
+}
+
+const char *GamesSectionName(int section)
+{
+    switch (section - 1)
+    {
+    case CAT_360: return "Xbox 360";
+    case CAT_ARCADE: return "Arcade";
+    case CAT_XBOX: return "Xbox Cl\xC3\xA1sico";
+    case CAT_HOMEBREW: return "V\xC3\xAD" "deo y apps";
+    case CAT_EMU: return "Emuladores";
+    }
+    return "Autom\xC3\xA1tica";
+}
+
+DWORD GamesSectionColour(int section)
+{
+    switch (section - 1)
+    {
+    case CAT_360: return 0x6EC85A;
+    case CAT_ARCADE: return 0xF0AA3C;
+    case CAT_XBOX: return 0x5AAAF0;
+    case CAT_HOMEBREW: return 0xE65A8C;
+    case CAT_EMU: return 0xAA78FA;
+    }
+    return 0x969CAC;
+}
+
+int GamesSectionAt(int index)
+{
+    static const int order[CAT_COUNT + 1] = { 0, CAT_360 + 1, CAT_ARCADE + 1, CAT_XBOX + 1, CAT_HOMEBREW + 1, CAT_EMU + 1 };
+    return index >= 0 && index <= CAT_COUNT ? order[index] : 0;
+}
+
+int GamesPathSection(const std::vector<ScanPath> &paths, const char *file)
+{
+    size_t best = 0;
+    int i, sec = 0;
+    for (i = 0; i < (int)paths.size(); i++)
+    {
+        const size_t len = strlen(paths[i].path);
+        if (len > best && !_strnicmp(file, paths[i].path, len)) { best = len; sec = paths[i].section; }
+    }
+    return sec;
+}
+
 void GamesSavePaths(const std::vector<ScanPath> &paths)
 {
     FILE *f = fopen(INI_FILE, "w");
     int i;
     if (!f) return;
     fputs("; LAIKA Launch - carpetas donde se buscan juegos (tambien se editan en START > Escanear y scrapear).\n"
-          "; path=<carpeta>|<niveles de subcarpetas>   o   path=<carpeta con juegos GOD / Arcade>|content\n", f);
+          "; path=<carpeta>|<niveles de subcarpetas>   o   path=<carpeta con juegos GOD / Arcade>|content\n"
+          "; y si todo lo de esa carpeta va a una seccion: |360, |arcade, |xbox, |apps o |emu al final\n", f);
     for (i = 0; i < (int)paths.size(); i++)
     {
-        if (paths[i].content) fprintf(f, "path=%s|content\n", paths[i].path);
-        else fprintf(f, "path=%s|%d\n", paths[i].path, paths[i].depth);
+        const char *sec = GamesSectionKey(paths[i].section);
+        if (paths[i].content) fprintf(f, "path=%s|content%s%s\n", paths[i].path, sec[0] ? "|" : "", sec);
+        else fprintf(f, "path=%s|%d%s%s\n", paths[i].path, paths[i].depth, sec[0] ? "|" : "", sec);
     }
     fclose(f);
 }
@@ -292,6 +353,7 @@ struct ScanState
     const std::vector<Game> *known;
     std::vector<Game> *out;
     volatile long *progress;
+    const std::vector<ScanPath> *paths;   // the sections: the most precise path holding a game gives its own
 };
 
 static void add_game(ScanState *s, Game *g)
@@ -315,16 +377,25 @@ static void add_game(ScanState *s, Game *g)
             g->coverLocked = k.coverLocked;
             g->bgMode = k.bgMode;
             g->hidden = k.hidden;
+            g->catHand = k.catHand;
             // the name and tab it had win over the folder's / package's (the scraper's, or one given by hand), also when it
             // is to be scraped again
             if (k.name[0])
             {
                 copy_str(g->name, k.name, sizeof(g->name));
-                g->cat = k.cat;
+                g->cat = k.catAuto;
             }
             break;
         }
     }
+    // what was found kept as it is; its path's section over it (the most precise path's: Usb0:\Emulators over Usb0:\,
+    // which found it first), the one picked by hand over both
+    g->catAuto = g->cat;
+    {
+        const int sec = GamesPathSection(*s->paths, g->path);
+        if (sec) g->cat = sec - 1;
+    }
+    if (g->catHand) g->cat = g->catHand - 1;
     s->out->push_back(*g);
 }
 
@@ -554,6 +625,7 @@ void GamesScan(const std::vector<ScanPath> &paths, const std::vector<Game> &know
     ScanState s;
     int i;
     s.known = &known;
+    s.paths = &paths;
     s.out = out;
     s.progress = progress;
     out->clear();
@@ -567,8 +639,8 @@ void GamesScan(const std::vector<ScanPath> &paths, const std::vector<Game> &know
 }
 
 // ---- The list kept between starts ----
-// One game per line: kind, cat, titleId, fav, plays, lastPlayed, scraped, name, path, renamed, coverLocked, bgMode, hidden
-// (tab-separated; 0.2's lines end at path).
+// One game per line: kind, cat, titleId, fav, plays, lastPlayed, scraped, name, path, renamed, coverLocked, bgMode, hidden,
+// catHand, catAuto (tab-separated; 0.2's lines end at path, 1.3's at hidden).
 int GamesLoad(std::vector<Game> *out)
 {
     FILE *f = fopen(DB_FILE, "r");
@@ -578,18 +650,18 @@ int GamesLoad(std::vector<Game> *out)
     while (fgets(line, sizeof(line), f))
     {
         Game g;
-        char *field[13], *p = line;
+        char *field[15], *p = line;
         int n = 0;
         char *end = line + strlen(line);
         while (end > line && (end[-1] == '\n' || end[-1] == '\r')) *--end = 0;
-        while (n < 13)
+        while (n < 15)
         {
             field[n++] = p;
             p = strchr(p, '\t');
             if (!p) break;
             *p++ = 0;
         }
-        if (n != 9 && n != 12 && n != 13) continue;
+        if (n != 9 && n != 12 && n != 13 && n != 15) continue;
         memset(&g, 0, sizeof(g));
         g.kind = atoi(field[0]);
         g.cat = atoi(field[1]);
@@ -601,7 +673,7 @@ int GamesLoad(std::vector<Game> *out)
         copy_str(g.name, field[7], sizeof(g.name));
         copy_str(g.path, field[8], sizeof(g.path));
         GamesCleanName(g.name);
-        if (n == 13) g.hidden = atoi(field[12]);
+        if (n >= 13) g.hidden = atoi(field[12]);
         if (n >= 12)
         {
             g.renamed = atoi(field[9]);
@@ -610,6 +682,14 @@ int GamesLoad(std::vector<Game> *out)
             if (g.bgMode < 0 || g.bgMode >= BG_COUNT) g.bgMode = BG_DEFAULT;
         }
         if (g.cat < 0 || g.cat >= CAT_COUNT) g.cat = CAT_360;
+        g.catAuto = g.cat;
+        if (n == 15)
+        {
+            g.catHand = atoi(field[13]);
+            g.catAuto = atoi(field[14]);
+            if (g.catHand < 0 || g.catHand > CAT_COUNT) g.catHand = 0;
+            if (g.catAuto < 0 || g.catAuto >= CAT_COUNT) g.catAuto = g.cat;
+        }
         if (GamesIsDisc(&g)) continue;   // the disc is added while it is in the tray (ll_disc.h)
         out->push_back(g);
     }
@@ -628,8 +708,8 @@ void GamesSave(const std::vector<Game> &games)
     {
         const Game &g = games[i];
         if (GamesIsDisc(&g)) continue;
-        fprintf(f, "%d\t%d\t%08X\t%d\t%d\t%lu\t%d\t%s\t%s\t%d\t%d\t%d\t%d\n", g.kind, g.cat, g.titleId, g.fav, g.plays, g.lastPlayed,
-                g.scraped, g.name, g.path, g.renamed, g.coverLocked, g.bgMode, g.hidden);
+        fprintf(f, "%d\t%d\t%08X\t%d\t%d\t%lu\t%d\t%s\t%s\t%d\t%d\t%d\t%d\t%d\t%d\n", g.kind, g.cat, g.titleId, g.fav, g.plays,
+                g.lastPlayed, g.scraped, g.name, g.path, g.renamed, g.coverLocked, g.bgMode, g.hidden, g.catHand, g.catAuto);
     }
     fclose(f);
     DeleteFileA(DB_FILE);

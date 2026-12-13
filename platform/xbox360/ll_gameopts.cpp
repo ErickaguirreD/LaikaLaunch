@@ -16,7 +16,7 @@
 #include "ll_ss.h"
 #include "../../core/common/h64_log.h"
 
-enum { GO_CLOSED = 0, GO_MENU, GO_COVERS, GO_BG, GO_NAMES, GO_FILES };
+enum { GO_CLOSED = 0, GO_MENU, GO_COVERS, GO_BG, GO_NAMES, GO_FILES, GO_MOVE };   // GO_MOVE: the sections to move it to
 static int s_state;
 static Game *s_game;
 static int s_sel;
@@ -241,16 +241,17 @@ static void rename_poll(void)
 
 // ---- Opening, closing ----
 // The options: each group's rows (ACT_*), in plain words.
-enum { ACT_RENAME = 0, ACT_COVER, ACT_BG, ACT_NAMES, ACT_HIDE, ACT_RESCRAPE, ACT_TU, ACT_CONTENT, ACT_INFO, ACT_LOCK, ACT_COUNT };
+enum { ACT_RENAME = 0, ACT_COVER, ACT_BG, ACT_NAMES, ACT_HIDE, ACT_RESCRAPE, ACT_TU, ACT_CONTENT, ACT_INFO, ACT_LOCK, ACT_MOVE, ACT_COUNT };
 static const char *const s_actNames[ACT_COUNT] = { "Cambiar nombre", "Cambiar portada", "Cambiar fondo", "Nombre de tu regi\xC3\xB3n",
                                                    "Ocultar de la biblioteca", "Buscar de nuevo portada y datos", "Actualizaciones (TU)",
-                                                   "Partidas y contenido", "Informaci\xC3\xB3n t\xC3\xA9" "cnica", "Bloquear con PIN" };
+                                                   "Partidas y contenido", "Informaci\xC3\xB3n t\xC3\xA9" "cnica", "Bloquear con PIN",
+                                                   "Mover a otra secci\xC3\xB3n" };
 static const unsigned char s_actIcons[ACT_COUNT] = { UI_ICON_INTERFACE, UI_ICON_FRAME, UI_ICON_TEXTURE, UI_ICON_GLOBE, UI_ICON_EYE, UI_ICON_RESET,
-                                                     UI_ICON_LOAD, UI_ICON_SAVE, UI_ICON_INFO, UI_ICON_NONE };   // (the padlock drawn)
+                                                     UI_ICON_LOAD, UI_ICON_SAVE, UI_ICON_INFO, UI_ICON_NONE, UI_ICON_LIST };   // (the padlock drawn)
 static const int s_groupLook[] = { ACT_COVER, ACT_BG, ACT_RENAME, ACT_NAMES };
-static const int s_groupMore[] = { ACT_TU, ACT_CONTENT, ACT_HIDE, ACT_LOCK, ACT_RESCRAPE, ACT_INFO };
+static const int s_groupMore[] = { ACT_TU, ACT_CONTENT, ACT_MOVE, ACT_HIDE, ACT_LOCK, ACT_RESCRAPE, ACT_INFO };
 static const int *s_rows = s_groupMore;
-static int s_rowCount = 6, s_group = GOGROUP_MORE;
+static int s_rowCount = 7, s_group = GOGROUP_MORE;
 #define MENU_ROWS s_rowCount
 static int s_wants;   // GOWANT_*: a page of main.cpp's asked for (GameOptsWants)
 
@@ -266,7 +267,7 @@ void GameOptsOpenGroup(Game *g, int group)
     s_game = g;
     s_group = group;
     s_rows = group == GOGROUP_LOOK ? s_groupLook : s_groupMore;
-    s_rowCount = group == GOGROUP_LOOK ? 4 : 6;
+    s_rowCount = group == GOGROUP_LOOK ? 4 : 7;
     s_state = GO_MENU;
     s_sel = 0;
 }
@@ -347,6 +348,15 @@ void GameOptsInput(WORD b)
                 else if (ParentalGet()->on) PinOpen(PA_UNLOCK, s_game, 0);
                 else { ParentalSetLocked(s_game->path, 0); Toast("Juego desbloqueado"); }
             }
+            else if (act == ACT_MOVE)
+            {
+                // the list starts on the section it was put in by hand (Automática when none)
+                int k;
+                s_state = GO_MOVE;
+                s_sel = 0;
+                for (k = 0; k <= CAT_COUNT; k++)
+                    if (GamesSectionAt(k) == s_game->catHand) s_sel = k;
+            }
             else if (act == ACT_HIDE)
             {
                 s_game->hidden = !s_game->hidden;
@@ -368,6 +378,21 @@ void GameOptsInput(WORD b)
                 Toast("Buscando portada, nombre y fondo" UI_CH_ELLIPSIS);
                 s_state = GO_CLOSED;
             }
+        }
+        break;
+    case GO_MOVE:
+        if (b & XINPUT_GAMEPAD_DPAD_DOWN) s_sel = (s_sel + 1) % (CAT_COUNT + 1);
+        if (b & XINPUT_GAMEPAD_DPAD_UP) s_sel = (s_sel + CAT_COUNT) % (CAT_COUNT + 1);
+        if (b & XINPUT_GAMEPAD_B) { s_state = GO_MENU; s_sel = 2; }
+        else if (b & XINPUT_GAMEPAD_A)
+        {
+            char t[96];
+            s_game->catHand = GamesSectionAt(s_sel);
+            GameEdited(s_game, EDIT_SECTION);
+            _snprintf(t, sizeof(t) - 1, L("Ahora en %s"), L(GamesSectionName(s_game->cat + 1)));
+            t[sizeof(t) - 1] = 0;
+            Toast(t);
+            s_state = GO_CLOSED;
         }
         break;
     case GO_COVERS:
@@ -549,6 +574,9 @@ static void draw_menu(void)
         case ACT_LOCK: _snprintf(sub, sizeof(sub) - 1, "%s", ParentalLocked(s_game->path) ? L("Pide el PIN para jugar") : L("Pedir\xC3\xA1 el PIN del control parental para jugar")); break;
         case ACT_TU: _snprintf(sub, sizeof(sub) - 1, "Bajar y activar actualizaciones de XboxUnity"); break;
         case ACT_CONTENT: _snprintf(sub, sizeof(sub) - 1, "Guardados, DLC y temas de este juego"); break;
+        case ACT_MOVE:
+            _snprintf(sub, sizeof(sub) - 1, L(s_game->catHand ? "Ahora en %s (elegida a mano)" : "Ahora en %s"), L(GamesSectionName(s_game->cat + 1)));
+            break;
         default: _snprintf(sub, sizeof(sub) - 1, "Title ID, carpeta, tipo"); break;
         }
         sub[sizeof(sub) - 1] = 0;
@@ -556,6 +584,33 @@ static void draw_menu(void)
         UiText(UI_REGULAR, 13, x + 92, ry + 45, COL_DIM, fit, UI_LEFT);
     }
     DrawFooter("A:Elegir|B:Cerrar", NULL);
+}
+
+// Mover a otra sección: Automática and the five sections, the one it is in marked.
+static void draw_move(void)
+{
+    const float w = 460, rowH = 54, h = 100 + (CAT_COUNT + 1) * rowH, x = (UI_WIDTH - w) * 0.5f, y = (UI_HEIGHT - h) * 0.5f;
+    int i;
+    char t[128];
+    UiRect(0, 0, UI_WIDTH, UI_HEIGHT, D3DCOLOR_ARGB(150, 4, 5, 10));
+    UiShadow(x, y + 12, w, h, 18, 40, D3DCOLOR_ARGB(170, 0, 0, 0));
+    UiRoundRect(x, y, w, h, UiPanelRadius(18), D3DCOLOR_ARGB(250, 26, 30, 44), D3DCOLOR_ARGB(250, 20, 23, 34));
+    UiRoundRing(x, y, w, h, UiPanelRadius(18), 1.5f, AccentColor(160));
+    UiText(UI_BOLD, 22, x + 30, y + 36, COL_TEXT, "Mover a", UI_LEFT);
+    _snprintf(t, sizeof(t) - 1, L("Ahora en %s"), L(GamesSectionName(s_game->cat + 1)));
+    t[sizeof(t) - 1] = 0;
+    UiText(UI_REGULAR, 14, x + 30, y + 62, COL_DIM, t, UI_LEFT);
+    for (i = 0; i <= CAT_COUNT; i++)
+    {
+        const int sec = GamesSectionAt(i), sel = i == s_sel;
+        const float ry = y + 84 + i * rowH;
+        const char *note = !sec ? "seg\xC3\xBAn su ruta y su tipo" : sec == s_game->cat + 1 ? "actual" : "";
+        if (sel) DrawSelectRow(x + 14, ry, w - 28, rowH - 8);
+        UiCircle(x + 44, ry + (rowH - 8) * 0.5f, 6, 0xFF000000 | GamesSectionColour(sec));
+        UiText(sel ? UI_BOLD : UI_REGULAR, 17, x + 64, ry + (rowH - 8) * 0.5f, COL_TEXT, GamesSectionName(sec), UI_LEFT);
+        if (note[0]) UiText(UI_REGULAR, 13, x + w - 34, ry + (rowH - 8) * 0.5f, COL_DIM, note, UI_RIGHT);
+    }
+    DrawFooter("A:Mover|B:Cancelar", NULL);
 }
 
 static void draw_title(const char *title)
@@ -727,5 +782,6 @@ void GameOptsDraw(void)
     case GO_BG: draw_bg(); break;
     case GO_NAMES: draw_names(); break;
     case GO_FILES: draw_files(); break;
+    case GO_MOVE: draw_move(); break;
     }
 }

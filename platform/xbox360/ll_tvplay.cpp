@@ -47,8 +47,30 @@ static DWORD WINAPI dsp_thread(LPVOID)
     return 0;
 }
 
+// FFmpeg's lock around avcodec_open2 / avcodec_close: a channel's decoder closing while the next one opens (a quick change
+// of channel, the preview and the full screen) tripped its "insufficient thread locking" assert - a bug check, and the
+// console went off.
+static int ff_lockmgr(void **mutex, enum AVLockOp op)
+{
+    CRITICAL_SECTION *cs = (CRITICAL_SECTION *)*mutex;
+    switch (op)
+    {
+    case AV_LOCK_CREATE:
+        cs = (CRITICAL_SECTION *)malloc(sizeof(CRITICAL_SECTION));
+        if (!cs) return 1;
+        InitializeCriticalSection(cs);
+        *mutex = cs;
+        return 0;
+    case AV_LOCK_OBTAIN: EnterCriticalSection(cs); return 0;
+    case AV_LOCK_RELEASE: LeaveCriticalSection(cs); return 0;
+    case AV_LOCK_DESTROY: DeleteCriticalSection(cs); free(cs); *mutex = NULL; return 0;
+    }
+    return 1;
+}
+
 void TvGpuInit(IDirect3DDevice9 *dev)
 {
+    if (av_lockmgr_register(ff_lockmgr)) H64_ERROR("[tv] ffmpeg: no lock manager");
     {
         HANDLE t;
         InterlockedExchange(&s_dspReady, 1);
@@ -166,6 +188,7 @@ void TvGpuInit(IDirect3DDevice9 *) {}
 static CRITICAL_SECTION s_lock;
 static int s_started;
 static volatile LONG s_gen;             // each TvPlay / TvStop: what runs for an older one stops
+static DWORD s_playAt;                  // GetTickCount() of the last TvPlay (the log's time to the first picture)
 static volatile LONG s_state;
 static char s_why[96];
 static char s_url[4096];
@@ -643,7 +666,7 @@ static DWORD WINAPI video_thread(LPVOID param)
             }
             // to the converter (it waits for the picture's time; this thread goes on decoding the next ones)
             if (!conv_put(gen, conv, dst, &info, pts)) break;
-            if (!shownAny) { shownAny = 1; H64_INFO("[tv] picture %dx%d", w, h); InterlockedExchange(&s_reopening, 0); }
+            if (!shownAny) { shownAny = 1; H64_INFO("[tv] picture %dx%d after %lu ms", w, h, GetTickCount() - s_playAt); InterlockedExchange(&s_reopening, 0); }
         }
     }
     free(buf);
@@ -973,7 +996,7 @@ static void ts_tables(Demux *d, Sound *snd, const u8 *p, u32 n, int pid)
             else if ((type == 0x03 || type == 0x04) && d->audioPid < 0 && !d->noSound) { d->audioPid = esPid; snd->codec = AUD_MP3; }
             i += 5 + esLen;
         }
-        H64_INFO("[tv] program: video pid %d, sound pid %d (%s)", d->videoPid, d->audioPid, snd->codec == AUD_AAC ? "AAC" : snd->codec == AUD_MP3 ? "MP3" : "none");
+        H64_INFO("[tv] program: video pid %d, sound pid %d (%s), %lu ms after play", d->videoPid, d->audioPid, snd->codec == AUD_AAC ? "AAC" : snd->codec == AUD_MP3 ? "MP3" : "none", GetTickCount() - s_playAt);
         if (d->audioPid >= 0) InterlockedExchange(&s_audioOn, 1);
         if (d->videoPid < 0) d->videoPid = 0x1FFF + 1;   // (none: not asked again)
     }
@@ -2402,7 +2425,7 @@ have_lists:
         if (!sound_list(text, url, group, sound, sizeof(sound))) sound[0] = 0;
         free(text);
         text = NULL;
-        H64_INFO("[tv] variant %s", media);
+        H64_INFO("[tv] variant %s (%lu ms after play)", media, GetTickCount() - s_playAt);
         if (!read_all(media, &text, &len, media, sizeof(media))) { fail(gen, "El canal no responde"); goto done; }
     }
     lock();
@@ -2450,6 +2473,7 @@ struct Fetch
     char clip[TV_AHEAD][64];
     int head, count;          // under the lock
     volatile LONG done;       // the fetcher has ended (nothing more comes)
+    int logged;               // the first segments' times written to the log
 };
 
 // Pluto TV's clips: ".../clip/<id>_<name>/..." in a segment's address, URL-encoded in the sound list's ("...p(%2F658_pluto
@@ -2594,9 +2618,19 @@ static DWORD WINAPI fetch_thread(LPVOID param)
             {
                 u8 *seg;
                 u32 segLen;
+                DWORD t0;
                 if (segs[i].seq < next) continue;
                 next = segs[i].seq + 1;
-                if (!(seg = fetch_whole(gen, segs[i].url, &segLen))) continue;
+                t0 = GetTickCount();
+                seg = fetch_whole(gen, segs[i].url, &segLen);
+                if (f->main && f->logged < 4)
+                {
+                    // the first ones: how long a channel takes to start, piece by piece
+                    f->logged++;
+                    H64_DEBUG("[tv] segment %d: %u KB, %.1f s of video, in %lu ms (%lu ms after play)", f->logged, seg ? segLen >> 10 : 0,
+                             segs[i].dur, GetTickCount() - t0, GetTickCount() - s_playAt);
+                }
+                if (!seg) continue;
                 if (segs[i].enc && !decrypt(gen, &segs[i], seg, &segLen, keyUrl, keyBytes)) { free(seg); continue; }
                 played = 1;
                 // waiting for room (the splitting goes at the sound's pace)
@@ -2819,6 +2853,7 @@ void TvPlay(const char *url)
     ResumeThread(t);
     CloseHandle(t);
     H64_INFO("[tv] play %s", url);
+    s_playAt = GetTickCount();
 }
 
 void TvStop(void)

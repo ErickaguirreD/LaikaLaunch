@@ -567,16 +567,19 @@ int NetGetPlain(const char *host, const char *path, u8 **body, u32 *len, u32 max
     return status;
 }
 
+// The last connect_tls's DNS and TCP times (the log's slow connections, at debug level)
+static DWORD s_dnsMs, s_tcpMs;
 static int connect_tls(const char *host, SOCKET *ps, NetTls **pt, int port = 443)
 {
     NetTls *t;
     IN_ADDR ip;
     SOCKET s;
     BOOL one = TRUE;
-    DWORD timeout = NET_TIMEOUT_MS;
+    DWORD timeout = NET_TIMEOUT_MS, t0 = GetTickCount();
     unsigned char seed[32];
     uint32_t days, secs;
     if (!resolve(host, &ip)) { H64_INFO("[net] cannot resolve %s", host); return 0; }
+    s_dnsMs = GetTickCount() - t0;
     clock_fix(host);
     s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
     if (s == INVALID_SOCKET) return 0;
@@ -598,11 +601,13 @@ static int connect_tls(const char *host, SOCKET *ps, NetTls **pt, int port = 443
             H64_INFO("[net] receive window %d KB", got >> 10);
         }
     }
+    t0 = GetTickCount();
     if (!connect_timed(s, ip, host, port))
     {
         closesocket(s);
         return 0;
     }
+    s_tcpMs = GetTickCount() - t0;
     t = (NetTls *)malloc(sizeof(NetTls));
     if (!t) { closesocket(s); return 0; }
     br_ssl_client_init_full(&t->sc, &t->xc, NULL, 0);
@@ -985,6 +990,7 @@ struct NetStream
     NetTls *t;              // NULL: plain HTTP
     char head[NET_HEAD_MAX + 1];
     int pend, pendAt;       // the body's bytes that came with the headers (in head), not read yet
+    long long left;         // the body's bytes still to come by its Content-Length (-1: until the server closes)
 };
 
 // "http(s)://host[:port]/path" in its parts: 1 when it is one.
@@ -1035,6 +1041,7 @@ NetStream *NetStreamOpen(const char *url, NetStreamInfo *info, long long from)
     req = (char *)malloc(5120);
     if (!ns || !req) { free(ns); free(req); return NULL; }
     ns->s = INVALID_SOCKET;
+    ns->left = -1;
     if (strstr(url, ":\\") && _strnicmp(url, "http", 4))
     {
         // a file on the console ("Hdd1:\...", "Usb0:\..."): read from `from` on
@@ -1086,8 +1093,11 @@ NetStream *NetStreamOpen(const char *url, NetStreamInfo *info, long long from)
             strncat(req, range, 5119 - strlen(req));
         }
         strncat(req, "User-Agent: LAIKALaunch/" H64_VERSION_STRING "\r\nAccept: */*\r\nIcy-MetaData: 1\r\nConnection: close\r\n\r\n", 5119 - strlen(req));
+        DWORD tHs = GetTickCount(), tAns;
         if (tls) r = br_sslio_write_all(&ns->t->ioc, req, strlen(req)) == 0 && br_sslio_flush(&ns->t->ioc) == 0;
         else r = send(ns->s, req, (int)strlen(req), 0) == (int)strlen(req);
+        tHs = GetTickCount() - tHs;
+        tAns = GetTickCount();
         hlen = 0;
         n = 0;
         while (r && n < NET_HEAD_MAX)
@@ -1099,6 +1109,10 @@ NetStream *NetStreamOpen(const char *url, NetStreamInfo *info, long long from)
             ns->head[n] = 0;
             if ((e = strstr(ns->head, "\r\n\r\n")) != NULL) { hlen = (int)(e - ns->head) + 4; break; }
         }
+        tAns = GetTickCount() - tAns;
+        if (tls && s_dnsMs + s_tcpMs + tHs + tAns > 2000)
+            H64_DEBUG("[net] stream %s slow: DNS %lu ms, TCP %lu ms, TLS %lu ms, answer %lu ms (suite %04X)", host, s_dnsMs, s_tcpMs, tHs, tAns,
+                     ns->t ? ns->t->sc.eng.session.cipher_suite : 0);
         if (!hlen)
         {
             // why (the TLS engine's error: 0 none, the connection closed; see bearssl_ssl.h BR_ERR_*), what came
@@ -1147,6 +1161,17 @@ NetStream *NetStreamOpen(const char *url, NetStreamInfo *info, long long from)
         info->url[sizeof(info->url) - 1] = 0;
         ns->pendAt = hlen;
         ns->pend = n - hlen;
+        {
+            // the body ends at its Content-Length: some servers (Wowza's streamlock.net) answer "Keep-Alive" to our
+            // "Connection: close" and leave the connection open ~10 s - each playlist and segment waited for that
+            int vn;
+            const char *v = header(ns->head, "content-length", &vn);
+            if (v && !header(ns->head, "transfer-encoding", &vn))
+            {
+                ns->left = _atoi64(v);
+                if (ns->pend > ns->left) ns->pend = (int)ns->left;
+            }
+        }
         free(req);
         return ns;
     }
@@ -1163,15 +1188,22 @@ int NetStreamRead(NetStream *ns, void *buf, int len)
         DWORD got = 0;
         return ReadFile(ns->file, buf, (DWORD)len, &got, NULL) ? (int)got : -1;
     }
+    if (ns->left == 0) return 0;   // the whole body read
+    if (ns->left > 0 && len > ns->left) len = (int)ns->left;
     if (ns->pend > 0)
     {
         const int k = ns->pend < len ? ns->pend : len;
         memcpy(buf, ns->head + ns->pendAt, k);
         ns->pendAt += k;
         ns->pend -= k;
+        if (ns->left > 0) ns->left -= k;
         return k;
     }
-    return stream_raw_read(ns, buf, len);
+    {
+        const int got = stream_raw_read(ns, buf, len);
+        if (got > 0 && ns->left > 0) ns->left -= got;
+        return got;
+    }
 }
 
 void NetStreamClose(NetStream *ns)

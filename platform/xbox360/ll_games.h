@@ -28,6 +28,8 @@ struct Game
     int coverLocked;      // its cover picked by hand: scraping keeps it
     int bgMode;           // BG_* (BG_DEFAULT: as Ajustes > Biblioteca says)
     int hidden;           // hidden from the library (Opciones > Ocultar juego)
+    int catHand;          // the section picked by hand (Más > Mover a otra sección): CAT_* + 1, 0 none
+    int catAuto;          // the section the scan or the scraper found (before its path's section and the hand's)
 };
 
 // A game's background (Opciones > Fondo del juego).
@@ -43,11 +45,20 @@ struct ScanPath
     char path[200];
     int depth;
     int content;
+    int section;          // every game found here goes to this section: CAT_* + 1, 0 automatic
 };
 
 // The scan paths of game:\launch.ini ("path=Hdd1:\Games|2", "path=Hdd1:\Content\0000000000000000|content"),
 // or the usual ones when it has none.
 void GamesLoadPaths(std::vector<ScanPath> *out);
+// The section a path gives the games below it (CAT_* + 1, 0 automatic): the longest path that holds `file`.
+int GamesPathSection(const std::vector<ScanPath> &paths, const char *file);
+// Its name for the ini ("emu"), on screen ("Emuladores", "Automática" for 0) and its colour (0xRRGGBB).
+const char *GamesSectionKey(int section);
+const char *GamesSectionName(int section);
+DWORD GamesSectionColour(int section);
+// The sections in the order they are offered: 0 (automatic), Xbox 360, Arcade, Xbox Clásico, Vídeo y apps, Emuladores.
+int GamesSectionAt(int index);
 // The paths written to game:\launch.ini (Escanear y scrapear's own editing).
 void GamesSavePaths(const std::vector<ScanPath> &paths);
 

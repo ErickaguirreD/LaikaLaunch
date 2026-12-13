@@ -235,7 +235,7 @@ static void scrape_one(const Game &g, ScrapeResult *r)
     LeaveCriticalSection(&s_lock);
     copy_str(r->path, g.path, sizeof(r->path));
     copy_str(r->name, g.name, sizeof(r->name));
-    r->cat = g.cat;
+    r->cat = g.catAuto;   // the section it has by itself (one picked by hand stays, main.cpp)
     r->scraped = SCRAPE_MISSING;
     r->newBackground = 0;
     if (!g.titleId)
@@ -257,14 +257,14 @@ static void scrape_one(const Game &g, ScrapeResult *r)
         {
             json_string((const char *)body, "Name", unityName, sizeof(unityName));
             json_string((const char *)body, "TitleType", value, sizeof(value));
-            if (g.cat != CAT_EMU && g.cat != CAT_XBOX)
+            if (g.catAuto != CAT_EMU && g.catAuto != CAT_XBOX)
             {
                 if (!_stricmp(value, "XBLA")) r->cat = CAT_ARCADE;
                 else if (!_stricmp(value, "360")) r->cat = CAT_360;
                 else if (value[0]) r->cat = CAT_HOMEBREW;
             }
         }
-        else if (g.kind == KIND_XEX && g.cat == CAT_360) r->cat = CAT_HOMEBREW;   // unknown to XboxUnity: not a retail game
+        else if (g.kind == KIND_XEX && g.catAuto == CAT_360) r->cat = CAT_HOMEBREW;   // unknown to XboxUnity: not a retail game
     }
     free(body);
     body = NULL;
@@ -431,7 +431,7 @@ static DWORD WINAPI lib_thread(LPVOID)
                 {
                     copy_str(r.path, job.path, sizeof(r.path));
                     copy_str(r.name, job.name, sizeof(r.name));
-                    r.cat = job.cat;
+                    r.cat = job.catAuto;
                     r.scraped = SCRAPE_NONE;   // tried again once there is a network
                     r.newBackground = 0;
                 }

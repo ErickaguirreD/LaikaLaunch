@@ -689,6 +689,12 @@ static DWORD WINAPI check_thread(LPVOID)
     {
         char url[400];
         LONG gen;
+        // a channel opening, or playing full screen, has the network and the CPU to itself (the checks' TLS and 4 s waits
+        // slowed it down); the small window's preview lets them go on
+        {
+            const int st = TvState();
+            if (st == TV_OPENING || (st == TV_PLAYING && s_full)) { Sleep(500); continue; }
+        }
         if (!s_open || s_loadState != 2 || !ck_next(url, sizeof(url), &gen)) { Sleep(1000); ck_save(); continue; }
         {
             NetStreamInfo info;
@@ -715,6 +721,12 @@ static void list_load(int i)
     s_loadState = 1;
     s_chN = 0;
     unlock();
+    // the old list's groups and view go with it (they pointed into its channels: switching between TV and Pluto TV
+    // showed the new list through the old places - other channels and garbled names); its own come once it loads
+    s_groupN = 0;
+    s_viewN = 0;
+    s_sel = s_top = 0;
+    if (s_group >= G_FIRST) s_group = G_ALL;   // (the rail follows: TvScreenOpen and list_pick set it from s_group)
     s_listShown = i;
     if (!s_loadEvent)
     {
@@ -830,6 +842,38 @@ static const char *group_name(int g)
     return grp_text(s_groups[g - G_FIRST]);
 }
 
+// A channel's name as shown: iptv-org's notes taken out - the picture's height "(720p)", "(1080i)" and anything in
+// brackets ("[Not 24/7]", "[Geo-blocked]") - and the spaces left squeezed.
+static void clean_name(const char *in, char *out, int size)
+{
+    int n = 0;
+    const char *p = in;
+    while (*p && n < size - 1)
+    {
+        if (*p == '[')
+        {
+            const char *e = strchr(p, ']');
+            if (e) { p = e + 1; continue; }
+        }
+        if (*p == '(')
+        {
+            const char *e = strchr(p, ')');
+            if (e && e - p >= 3 && (e[-1] == 'p' || e[-1] == 'i') && e[-2] >= '0' && e[-2] <= '9') { p = e + 1; continue; }
+        }
+        if (*p == ' ' && (n == 0 || out[n - 1] == ' ')) { p++; continue; }
+        out[n++] = *p++;
+    }
+    while (n > 0 && out[n - 1] == ' ') n--;
+    out[n] = 0;
+    if (!n) copy(out, in, size);
+}
+
+// Pluto TV's channels (their addresses): the last one watched is looked for among its own section's.
+static int pluto_url(const char *url) { return strstr(url, "pluto.tv") || strstr(url, "/plu-"); }
+
+static char s_resume[400];   // opened like a television: the channel playing, its place in the list found once it loads
+static void tv_open(int resume);
+
 static void play(const TvChannel *c)
 {
     copy(s_playing, c->url, sizeof(s_playing));
@@ -867,8 +911,9 @@ void TvScreenPlayNow(const char *name, const char *url, const char *group)
     copy(c.name, name, sizeof(c.name));
     copy(c.url, url, sizeof(c.url));
     copy(c.group, group, sizeof(c.group));
-    TvScreenOpen();
+    tv_open(0);
     play(&c);
+    copy(s_resume, c.url, sizeof(s_resume));
     add_recent(&c);
     s_full = 1;
     s_fullInfoAt = GetTickCount();
@@ -916,8 +961,11 @@ void TvScreenOpenMode(int pluto)
     TvScreenOpen();
 }
 
-void TvScreenOpen(void)
+// `resume`: like a television - the last channel watched in this section (Pluto TV's or TV's) plays at once, full
+// screen; with none, the list.
+static void tv_open(int resume)
 {
+    int k;
     tv_init();
     AccountCountryAsk();
     xb_audio_music_hold(1);
@@ -929,7 +977,20 @@ void TvScreenOpen(void)
     s_focus = 1;
     s_rail = s_group;
     s_restAt = GetTickCount();
+    s_resume[0] = 0;
+    if (!resume) return;
+    for (k = 0; k < s_recentN && (pluto_url(s_recent[k].url) != 0) != (s_plutoMode == 1); k++) {}
+    if (k < s_recentN)
+    {
+        const TvChannel c = s_recent[k];
+        play(&c);
+        copy(s_resume, c.url, sizeof(s_resume));
+        s_full = 1;
+        s_fullInfoAt = GetTickCount();
+    }
 }
+
+void TvScreenOpen(void) { tv_open(1); }
 
 int TvScreenFull(void) { return s_full; }
 
@@ -973,9 +1034,9 @@ static void list_pick(int i)
     s_focus = 1;
 }
 
-// The channels' part: two columns of rows, `rows` a column, their places in order down each column.
-static int chan_rows(void) { return s_query[0] ? 16 : 17; }   // (one column of slim rows)
-#define TV_ROW_H 30.0f
+// The channels' part: one column of slim rows (small letters: many channels at a glance).
+static int chan_rows(void) { return s_query[0] ? 21 : 22; }
+#define TV_ROW_H 23.5f
 
 int TvScreenInput(WORD b)
 {
@@ -1002,6 +1063,14 @@ int TvScreenInput(WORD b)
             for (k = 0; k < s_viewN; k++) if (!strcmp(view_ch(k)->url, keep)) { s_sel = k; break; }
         }
         if (TvState() == TV_FAILED && s_playing[0] && !ck_dead(s_playing) && !strcmp(TvWhy(), "El canal no responde")) ck_mark(s_playing, 0);
+    }
+    if (s_resume[0] && s_viewN)
+    {
+        // the channel resumed: its place in the list (up / down go on from it); one not in this group, the list's start
+        int k;
+        for (k = 0; k < s_viewN && strcmp(view_ch(k)->url, s_resume); k++) {}
+        if (k < s_viewN) { s_sel = k; s_top = s_sel > 4 ? s_sel - 4 : 0; }
+        s_resume[0] = 0;
     }
     if (s_kb)
     {
@@ -1036,10 +1105,25 @@ int TvScreenInput(WORD b)
     }
     if (s_full)
     {
-        // full screen: the D-pad changes the channel (in the part's order), B back to the list (it goes on small)
-        if (b & (XINPUT_GAMEPAD_B | XINPUT_GAMEPAD_A)) { s_full = 0; return 0; }
-        if ((b & XINPUT_GAMEPAD_DPAD_UP) && s_sel > 0) { s_sel--; play(view_ch(s_sel)); add_recent(view_ch(s_sel)); s_fullInfoAt = GetTickCount(); }
-        if ((b & XINPUT_GAMEPAD_DPAD_DOWN) && s_sel + 1 < s_viewN) { s_sel++; play(view_ch(s_sel)); add_recent(view_ch(s_sel)); s_fullInfoAt = GetTickCount(); }
+        // full screen, like a television: up / down change the channel (in the list's order), A the list (it goes on
+        // small), B leaves
+        if (b & XINPUT_GAMEPAD_A) { s_full = 0; s_focus = 1; s_restAt = GetTickCount(); return 0; }
+        if (b & XINPUT_GAMEPAD_B) { leave(); return 1; }
+        if (!s_resume[0])
+        {
+            const TvChannel *c = NULL;
+            if ((b & XINPUT_GAMEPAD_DPAD_UP) && s_sel > 0) c = view_ch(--s_sel);
+            if ((b & XINPUT_GAMEPAD_DPAD_DOWN) && s_sel + 1 < s_viewN) c = view_ch(++s_sel);
+            if (c)
+            {
+                const TvChannel ch = *c;   // (add_recent moves the recent ones: a copy)
+                play(&ch);
+                add_recent(&ch);
+                s_fullInfoAt = GetTickCount();
+                if (s_sel >= s_top + chan_rows()) s_top = s_sel - chan_rows() + 1;
+                if (s_sel < s_top) s_top = s_sel;
+            }
+        }
         if (b & XINPUT_GAMEPAD_X) { toggle_fav(&s_playCh); Toast(is_fav(s_playCh.url) ? "A\xC3\xB1" "adido a favoritos" : "Quitado de favoritos"); }
         if (b & XINPUT_GAMEPAD_LEFT_SHOULDER) volume(-5);
         if (b & XINPUT_GAMEPAD_RIGHT_SHOULDER) volume(5);
@@ -1249,20 +1333,51 @@ static void draw_full(void)
     }
     if (age < 5000 || TvState() != TV_PLAYING)
     {
-        // the channel's name and number a few seconds after it changes
+        // like a television's: a bar at the foot a few seconds after the channel changes - its number, picture, name,
+        // group, and the channels above and below (up / down)
         const float a = age < 4500 || TvState() != TV_PLAYING ? 1.0f : 1.0f - (age - 4500) / 500.0f;
-        const D3DCOLOR t = UiAlpha(COL_TEXT, a);
+        const float bx = 48, by = UI_HEIGHT - 200, bw = UI_WIDTH - 96, bh = 120, mid = by + bh * 0.5f;
+        const int known = !s_resume[0] && s_viewN && s_sel < s_viewN;
+        char name[160];
         float w;
-        UiRoundRect(0, 0, UI_WIDTH, 130, 0, D3DCOLOR_ARGB((int)(200 * a), 0, 0, 0), D3DCOLOR_ARGB(0, 0, 0, 0));
-        ch_logo(s_playCh.name, 48, 36, 56);
-        _snprintf(text, sizeof(text) - 1, L("CANAL %d"), s_sel + 1);
-        text[sizeof(text) - 1] = 0;
-        UiText(UI_BOLD, 13, 120, 46, UiAlpha(COL_DIM, a), text, UI_LEFT);
-        UiTextFit(UI_BOLD, 26, 800, s_playCh.name, text, sizeof(text));
-        w = UiText(UI_BOLD, 26, 120, 72, t, text, UI_LEFT);
-        if (TvState() == TV_PLAYING && a > 0.5f) live_chip(120 + w + 16, 72);
-        UiRoundRect(0, UI_HEIGHT - 90, UI_WIDTH, 90, 0, D3DCOLOR_ARGB(0, 0, 0, 0), D3DCOLOR_ARGB((int)(210 * a), 0, 0, 0));
-        DrawFooter("DPAD:Canal|X:Favorito|Y:Tama\xC3\xB1o|LB/RB:Volumen|B:Lista", NULL);
+        UiRoundRect(0, UI_HEIGHT - 280, UI_WIDTH, 280, 0, D3DCOLOR_ARGB(0, 0, 0, 0), D3DCOLOR_ARGB((int)(230 * a), 0, 0, 0));
+        UiRoundRect(bx, by, bw, bh, 20, D3DCOLOR_ARGB((int)(225 * a), 20, 22, 32), D3DCOLOR_ARGB((int)(225 * a), 16, 18, 26));
+        UiRoundRing(bx, by, bw, bh, 20, 1, D3DCOLOR_ARGB((int)(40 * a), 255, 255, 255));
+        if (known)
+        {
+            _snprintf(text, sizeof(text) - 1, "%d", s_sel + 1);
+            text[sizeof(text) - 1] = 0;
+            UiText(UI_BOLD, 44, bx + 96, mid, UiAlpha(COL_TEXT, a), text, UI_RIGHT);
+        }
+        ch_logo(s_playCh.name, bx + 122, mid - 36, 72);
+        clean_name(s_playCh.name, name, sizeof(name));
+        UiTextFit(UI_BOLD, 28, 560, name, text, sizeof(text));
+        w = UiText(UI_BOLD, 28, bx + 214, mid - 16, UiAlpha(COL_TEXT, a), text, UI_LEFT);
+        if (TvState() == TV_PLAYING && a > 0.5f) live_chip(bx + 214 + w + 16, mid - 16);
+        UiText(UI_REGULAR, 16, bx + 214, mid + 22, UiAlpha(COL_DIM, a), s_playCh.group[0] ? grp_text(s_playCh.group) : "TV", UI_LEFT);
+        if (known)
+        {
+            // the neighbours
+            int k;
+            for (k = -1; k <= 1; k += 2)
+            {
+                const int at = s_sel + k;
+                if (at < 0 || at >= s_viewN) continue;
+                clean_name(view_ch(at)->name, name, sizeof(name));
+                const float ny = mid + k * 26;
+                _snprintf(text, sizeof(text) - 1, "%d  %s", at + 1, name);
+                text[sizeof(text) - 1] = 0;
+                UiTextFit(UI_REGULAR, 15, 330, text, name, sizeof(name));
+                w = UiText(UI_REGULAR, 15, bx + bw - 28, ny, UiAlpha(COL_DIM, a), name, UI_RIGHT);
+                {
+                    // its arrow: up above, down below
+                    const float ax = bx + bw - 28 - w - 16, d = k * 4.0f;
+                    UiLine(ax - 6, ny - d, ax, ny + d, 2.5f, UiAlpha(COL_DIM, a));
+                    UiLine(ax, ny + d, ax + 6, ny - d, 2.5f, UiAlpha(COL_DIM, a));
+                }
+            }
+        }
+        DrawFooter("DPAD:Cambiar canal|A:Lista de canales|X:Favorito|Y:Tama\xC3\xB1o|LB/RB:Volumen|B:Salir", NULL);
     }
 }
 
@@ -1448,14 +1563,16 @@ void TvScreenDraw(void)
             {
                 // a slim row: its number, the name (the letters searched lit), its group at the right, a star when kept
                 const TvChannel *c = view_ch(i);
-                const int sel = s_focus == 1 && i == s_sel;
+                const int sel = s_focus == 1 && i == s_sel, on = !strcmp(c->url, s_playing);
                 const float x = cx, w = 2 * cw + gap, y = top + (i - s_top) * TV_ROW_H, mid = y + (TV_ROW_H - 2) * 0.5f;
-                char num[16];
+                char num[16], name[160];
                 if (sel) DrawSelectRow(x - 4, y, w + 8, TV_ROW_H - 2);
                 _snprintf(num, sizeof(num) - 1, "%d", i + 1);
                 num[sizeof(num) - 1] = 0;
-                UiText(UI_BOLD, 12, x + 34, mid, sel ? COL_TEXT : COL_DIM, num, UI_RIGHT);
-                name_lit(sel ? UI_BOLD : UI_REGULAR, 13, x + 46, mid, sel ? COL_TEXT : COL_DIM, c->name, w - 230);
+                UiText(UI_BOLD, 11, x + 34, mid, sel ? COL_TEXT : COL_DIM, num, UI_RIGHT);
+                clean_name(c->name, name, sizeof(name));
+                name_lit(sel ? UI_BOLD : UI_REGULAR, 13, x + 46, mid, sel || on ? COL_TEXT : COL_DIM, name, w - 230);
+                if (on && !sel) UiCircle(x + 40, mid, 2.5f, D3DCOLOR_ARGB(255, 235, 70, 80));   // (the one playing)
                 UiTextFit(UI_REGULAR, 11, 150, c->group[0] ? grp_text(c->group) : "", fit, sizeof(fit));
                 UiText(UI_REGULAR, 11, x + w - (is_fav(c->url) ? 30 : 10), mid, COL_DIM, fit, UI_RIGHT);
                 if (is_fav(c->url)) star(x + w - 14, mid, 6, D3DCOLOR_ARGB(255, 250, 200, 60));
@@ -1478,7 +1595,8 @@ void TvScreenDraw(void)
             const float ty = vy + vh + 18;
             if (TvState() == TV_PLAYING) live_chip(px + 22, vy + 18);
             ch_logo(s_playCh.name, px + 12, ty, 56);
-            UiTextFit(UI_BOLD, 20, pw - 24, s_playCh.name, fit, sizeof(fit));
+            clean_name(s_playCh.name, text, sizeof(text));
+            UiTextFit(UI_BOLD, 20, pw - 24, text, fit, sizeof(fit));
             UiText(UI_BOLD, 20, px + 12, ty + 84, COL_TEXT, fit, UI_LEFT);
             if (TvVideoHeight() > 0) _snprintf(text, sizeof(text) - 1, "%s  " UI_CH_MIDDOT "  %dp", s_playCh.group[0] ? grp_text(s_playCh.group) : "TV", TvVideoHeight());
             else _snprintf(text, sizeof(text) - 1, "%s", s_playCh.group[0] ? grp_text(s_playCh.group) : "TV");

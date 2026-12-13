@@ -993,6 +993,7 @@ static int s_bkParts = BK_SETTINGS | BK_LIBRARY | BK_ACTIVITY;
 static int s_bkDrive;
 static int s_bkConfirm;     // the restore asked: its confirmation shown
 static int s_bkAsked;       // measured since the page was opened
+static int s_upConfirm;     // the update's "install it?" shown
 static void (*s_bkFlush)(void);
 void SystemSetBackupFlush(void (*flush)(void)) { s_bkFlush = flush; }
 static int backup_input(WORD b);
@@ -1006,6 +1007,7 @@ static int parental_input(WORD b);
 void SystemScreenOpen(void)
 {
     s_bkFocus = s_bkConfirm = s_bkAsked = 0;
+    s_upConfirm = 0;
     s_prFocus = s_prWant = 0;
     BackupStateClear();
     unsigned char in[16], out[16];
@@ -2021,6 +2023,24 @@ static void backup_confirm_draw(void)
     bk_button(650, 470, 230, "B  Cancelar", 0, 0);
 }
 
+// The update asked before it starts: what it does, A installs, B leaves it.
+static void update_confirm_draw(void)
+{
+    char latest[32], t[96];
+    UpdateCheckState(latest, sizeof(latest));
+    UiRect(0, 0, UI_WIDTH, UI_HEIGHT, D3DCOLOR_ARGB(170, 0, 0, 0));
+    UiRoundRect(340, 220, 600, 280, 20, AccentColor(255), AccentColor(255));
+    UiRoundRect(342, 222, 596, 276, 19, D3DCOLOR_ARGB(255, 30, 34, 48), D3DCOLOR_ARGB(255, 30, 34, 48));
+    _snprintf(t, sizeof(t) - 1, L("\xC2\xBFInstalar LAIKA Launch %s?"), latest);
+    t[sizeof(t) - 1] = 0;
+    UiText(UI_BOLD, 22, 640, 266, COL_TEXT, t, UI_CENTER);
+    UiText(UI_REGULAR, 15, 640, 304, COL_DIM, "Se baja de GitHub y se comprueba antes de instalarse.", UI_CENTER);
+    UiText(UI_REGULAR, 15, 640, 328, COL_DIM, "Al terminar te pedir\xC3\xA1 reiniciar LAIKA Launch.", UI_CENTER);
+    UiText(UI_REGULAR, 15, 640, 352, COL_DIM, "La versi\xC3\xB3n actual queda guardada como default.xex.bak.", UI_CENTER);
+    bk_button(400, 430, 230, "A  Instalar", 0, 1);
+    bk_button(650, 430, 230, "B  Cancelar", 0, 0);
+}
+
 // 12: the restore staged, LAUNCH to start again (without saving over it).
 static int backup_input(WORD b)
 {
@@ -2392,7 +2412,7 @@ static int update_action(void)
     if (inst == 2) return 11;
     if (inst != 1)
     {
-        if (st == UPDATE_NEWER) UpdateInstallStart(latest);
+        if (st == UPDATE_NEWER) s_upConfirm = 1;
         else if (st != UPDATE_CHECKING) UpdateCheckStart(H64_VERSION_STRING);
     }
     return 0;
@@ -2417,7 +2437,24 @@ int SystemScreenInput(WORD b)
         else if (b & XINPUT_GAMEPAD_DPAD_UP) s_tile = s_group >= 4 ? s_group : 4;
         if (b & XINPUT_GAMEPAD_A)
         {
-            if (s_tile >= SECS) return update_action();
+            if (s_tile >= SECS)
+            {
+                // the updates card opens the updater's panel (Consola > Mantenimiento), where it asks and shows its progress
+                int sec, k;
+                for (sec = 0; sec < SECS; sec++)
+                {
+                    s_group = sec;
+                    items_build();
+                    for (k = 0; k < s_itemCount && s_items[k].type != IT_UPDATE; k++) {}
+                    if (k < s_itemCount) break;
+                }
+                if (sec == SECS) return 0;
+                s_focus = 1;
+                s_rowSel = k;
+                s_detail = 1;
+                s_pageAt = UiTime();
+                return update_action();
+            }
             s_group = s_tile;
             s_focus = 1;
             s_rowSel = 0;
@@ -2453,6 +2490,13 @@ int SystemScreenInput(WORD b)
     {
         // a panel open: B closes it; A what it does (a fact's page, an update), the donation's ways with left and right
         const SetItem *it = &s_items[s_rowSel];
+        if (s_upConfirm)
+        {
+            char latest[32];
+            if (b & XINPUT_GAMEPAD_A) { s_upConfirm = 0; if (UpdateCheckState(latest, sizeof(latest)) == UPDATE_NEWER) UpdateInstallStart(latest); }
+            if (b & XINPUT_GAMEPAD_B) s_upConfirm = 0;
+            return 0;
+        }
         if (b & XINPUT_GAMEPAD_B) { s_detail = 0; return 0; }
         if (it->type == IT_COMM && it->id == COMM_DONATE && (b & (XINPUT_GAMEPAD_DPAD_LEFT | XINPUT_GAMEPAD_DPAD_RIGHT)))
             s_coin = (s_coin + ((b & XINPUT_GAMEPAD_DPAD_RIGHT) ? 1 : 5)) % 6;
@@ -2585,7 +2629,7 @@ static void draw_tiles(void)
     ly = y0 + 2 * th + gap + 40;
     {
         char latest[32], text[96];
-        const int st = UpdateCheckState(latest, sizeof(latest)), fresh = st == UPDATE_NEWER, sel = s_tile >= SECS;
+        const int st = UpdateCheckState(latest, sizeof(latest)), inst = UpdateInstallState(NULL, 0), fresh = st == UPDATE_NEWER, sel = s_tile >= SECS;
         const D3DCOLOR uc = fresh ? D3DCOLOR_ARGB(255, 240, 190, 70) : D3DCOLOR_ARGB(255, 80, 210, 120);
         const float cw = 620, cx0 = (UI_WIDTH - cw) * 0.5f;
         if (sel) UiShadow(cx0 - 4, ly - 4, cw + 8, 70, 20, 18, shade(uc, 1, 110));
@@ -2594,14 +2638,16 @@ static void draw_tiles(void)
         UiCircle(cx0 + 34, ly + 31, 18, shade(uc, 1, 60));
         if (fresh) { tri(cx0 + 34, ly + 31, 12, 1, uc); }
         else { UiLine(cx0 + 26, ly + 31, cx0 + 32, ly + 38, 3, uc); UiLine(cx0 + 32, ly + 38, cx0 + 43, ly + 24, 3, uc); }
-        if (fresh) _snprintf(text, sizeof(text) - 1, L("LAIKA Launch %s disponible"), latest);
+        if (inst == 1) _snprintf(text, sizeof(text) - 1, "%s", L("Actualizando LAIKA Launch" UI_CH_ELLIPSIS));
+        else if (inst == 2) _snprintf(text, sizeof(text) - 1, "%s", L("Versi\xC3\xB3n nueva instalada"));
+        else if (fresh) _snprintf(text, sizeof(text) - 1, L("LAIKA Launch %s disponible"), latest);
         else if (st == UPDATE_CHECKING) _snprintf(text, sizeof(text) - 1, "%s", L("Buscando actualizaciones" UI_CH_ELLIPSIS));
         else _snprintf(text, sizeof(text) - 1, "%s", L("LAIKA Launch est\xC3\xA1 al d\xC3\xAD" "a"));
         text[sizeof(text) - 1] = 0;
         UiText(UI_BOLD, 18, cx0 + 66, ly + 21, COL_TEXT, text, UI_LEFT);
         UiText(UI_REGULAR, 14, cx0 + 66, ly + 43, COL_DIM, "LAIKA Launch v" H64_VERSION_STRING, UI_LEFT);
         UiRoundRect(cx0 + cw - 196, ly + 17, 180, 28, 14, D3DCOLOR_ARGB(sel ? 50 : 18, 255, 255, 255), D3DCOLOR_ARGB(sel ? 50 : 18, 255, 255, 255));
-        UiText(UI_BOLD, 14, cx0 + cw - 106, ly + 31, sel ? COL_TEXT : COL_DIM, fresh ? "Instalar" : "Buscar de nuevo", UI_CENTER);
+        UiText(UI_BOLD, 14, cx0 + cw - 106, ly + 31, sel ? COL_TEXT : COL_DIM, inst == 2 ? "Reiniciar" : inst == 1 ? "Ver progreso" : fresh ? "Instalar" : "Buscar de nuevo", UI_CENTER);
     }
     if (s_tile < SECS)
     {
@@ -2706,6 +2752,7 @@ static void draw_page(void)
         s_pw = 544;
         UiSetShift(0, 0, 1);
         if (s_bkConfirm) { backup_confirm_draw(); DrawFooter("A:Restaurar|B:Cancelar", NULL); return; }
+        if (s_upConfirm) { update_confirm_draw(); DrawFooter("A:Instalar|B:Cancelar", NULL); return; }
         if (s_bkFocus) { DrawFooter("A:Elegir|X:Marcar|DPAD:Mover / unidad|B:Volver", NULL); return; }
         if (s_prFocus) { DrawFooter("A:Cambiar|DPAD:Elegir y cambiar|B:Volver", NULL); return; }
         DrawFooter(it->type == IT_INFO || it->type == IT_UPDATE ? "A:Abrir|B:Volver" : "B:Volver", NULL);

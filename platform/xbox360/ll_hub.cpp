@@ -17,35 +17,14 @@
 #include "ll_films.h"
 #include "xb_audio.h"
 
-// The rail's places: the search field (-1), the kinds, then the content's language at its foot.
+// The kinds (their colours on the cards and tiles; the search -1, the content's language last).
 #define HR_SEARCH -1
 enum { HR_FORYOU = 0, HR_TV, HR_RADIO, HR_PODCASTS, HR_MOVIES, HR_SERIES, HR_MUSIC, HR_FILES, HR_PLUTO, HR_LANG, HR_COUNT };
-static const char *const s_railNames[HR_LANG] = { "Para ti", "TV en vivo", "Radio", "Podcasts", "Pel\xC3\xAD" "culas", "Series", "M\xC3\xBAsica", "Mis archivos",
-                                                  "Pluto TV" };
-static const unsigned char s_railIcons[HR_LANG] = { UI_ICON_HEART, UI_ICON_SCREEN, UI_ICON_MUSIC, UI_ICON_CHAT, UI_ICON_FRAME, UI_ICON_PLAY, UI_ICON_MUSIC, UI_ICON_SAVE,
-                                                    UI_ICON_SCREEN };
 static const D3DCOLOR s_railCols[HR_LANG] = { 0, D3DCOLOR_ARGB(255, 226, 120, 40), D3DCOLOR_ARGB(255, 206, 62, 110), D3DCOLOR_ARGB(255, 120, 90, 220),
                                               D3DCOLOR_ARGB(255, 60, 130, 230), D3DCOLOR_ARGB(255, 40, 160, 120), D3DCOLOR_ARGB(255, 230, 180, 40),
                                               D3DCOLOR_ARGB(255, 110, 120, 140), D3DCOLOR_ARGB(255, 232, 186, 0) };
-// The rail as shown (the approved design B): Pluto TV on its own (it worked without a fault), Radio, TV marked
-// experimental (iptv-org's channels can fail), the files. Podcasts, music, films and series wait out of it.
-static const int s_railOrder[] = { HR_FORYOU, HR_PLUTO, HR_RADIO, HR_TV, HR_FILES };
-#define RAIL_N ((int)(sizeof(s_railOrder) / sizeof(s_railOrder[0])))
-// The place of a rail row: -1 the search, 0 .. RAIL_N - 1 the rows, RAIL_N the content's language.
-static int rail_pos(int rail)
-{
-    int k;
-    if (rail == HR_SEARCH) return -1;
-    if (rail == HR_LANG) return RAIL_N;
-    for (k = 0; k < RAIL_N; k++)
-        if (s_railOrder[k] == rail) return k;
-    return 0;
-}
-static int rail_at(int pos) { return pos < 0 ? HR_SEARCH : pos >= RAIL_N ? HR_LANG : s_railOrder[pos]; }
-static int s_tvWarn;   // TV's experimental warning shown (A enters, Y goes to Pluto TV, X never again, B back)
-#define RAIL_STEP 42   // a rail row (eight of them above the content's language)
 
-// Where the buttons go: the rail, "Para ti"'s cards, a grid (films or series), the search's results, a series' page.
+// Where the buttons go: the home page's tiles (F_RAIL), the cards, a grid (films or series), the search's results, a series' page.
 enum { F_RAIL = 0, F_CARDS, F_GRID, F_FIND, F_SERIES };
 
 // The cards: TV channels, radio stations, films, series.
@@ -56,6 +35,9 @@ struct HubCard { int kind; char name[120], sub[80], url[512], group[40]; RadioSt
 static HubCard s_cards[HUB_ROWS][HUB_COLS];
 static int s_cardN[HUB_ROWS];
 static int s_focus, s_rail, s_row, s_col;
+// The home page's tiles (F_RAIL: design A, chosen 2026-12-13) and "Para ti"'s own page (F_CARDS with s_forYou).
+enum { HT_PLUTO = 0, HT_RADIO, HT_TV, HT_FILES, HT_FORYOU, HT_COUNT };
+static int s_tile, s_forYou;
 
 // The radio's answers: the suggestions (the most heard in the content's language) and a search's, each kept.
 static RadioStation s_suggest[HUB_COLS], s_findRadio[24];
@@ -238,7 +220,7 @@ void HubScreenOpen(void)
     ShelfAsk(SH_FILMS, NULL);
     ShelfAsk(SH_SERIES, NULL);
     cards_build();
-    if (s_focus != F_SERIES && s_focus != F_FIND) s_focus = F_RAIL;
+    if (s_focus != F_SERIES && s_focus != F_FIND) { s_focus = F_RAIL; s_forYou = 0; }
 }
 
 static int leave_to(int what)
@@ -611,76 +593,63 @@ int HubScreenInput(WORD b)
     if (s_watchExit) { s_watchExit = 0; return leave_to(HUB_BACK); }   // (it ended by itself)
     if (s_kb) return HUB_STAY;
     cards_build();
-    if (s_tvWarn)
-    {
-        // TV's warning: A in anyway, Y to Pluto TV, X in and never again, B back
-        if (b & XINPUT_GAMEPAD_B) { s_tvWarn = 0; return HUB_STAY; }
-        if (b & XINPUT_GAMEPAD_Y) { s_tvWarn = 0; s_rail = HR_PLUTO; TvScreenOpenMode(1); return HUB_TV; }
-        if (b & (XINPUT_GAMEPAD_A | XINPUT_GAMEPAD_X))
-        {
-            if (b & XINPUT_GAMEPAD_X) { g_settings.tvNoWarn = 1; SettingsSave(&g_settings); }
-            s_tvWarn = 0;
-            TvScreenOpenMode(0);
-            return HUB_TV;
-        }
-        return HUB_STAY;
-    }
     if ((b & XINPUT_GAMEPAD_Y) && s_focus != F_SERIES) { find_keyboard(); return HUB_STAY; }
     if (s_focus == F_SERIES) { series_input(b); return HUB_STAY; }
     if (s_focus == F_GRID) { grid_input(b); return HUB_STAY; }
     if (s_focus == F_FIND) { find_input(b, &ret); return ret; }
     if (s_focus == F_RAIL)
     {
+        // the tiles (design A): Pluto TV the big one at the left, Radio / TV en vivo and Mis archivos / Para ti in two
+        // columns at its right; down goes to "Seguir viendo"
+        static const int right[HT_COUNT] = { HT_RADIO, HT_FILES, HT_FORYOU, -1, -1 }, left[HT_COUNT] = { -1, HT_PLUTO, HT_PLUTO, HT_RADIO, HT_TV };
+        static const int down[HT_COUNT] = { -2, HT_TV, -2, HT_FORYOU, -2 }, up[HT_COUNT] = { -1, -1, HT_RADIO, -1, HT_FILES };
+        int to = -1;
         if (b & XINPUT_GAMEPAD_B) return leave_to(HUB_BACK);
-        if ((b & XINPUT_GAMEPAD_DPAD_DOWN) && rail_pos(s_rail) < RAIL_N) s_rail = rail_at(rail_pos(s_rail) + 1);
-        if ((b & XINPUT_GAMEPAD_DPAD_UP) && rail_pos(s_rail) > -1) s_rail = rail_at(rail_pos(s_rail) - 1);
-        if (b & (XINPUT_GAMEPAD_A | XINPUT_GAMEPAD_DPAD_RIGHT))
+        if (b & XINPUT_GAMEPAD_DPAD_RIGHT) to = right[s_tile];
+        if (b & XINPUT_GAMEPAD_DPAD_LEFT) to = left[s_tile];
+        if (b & XINPUT_GAMEPAD_DPAD_UP) to = up[s_tile];
+        if (b & XINPUT_GAMEPAD_DPAD_DOWN) to = down[s_tile];
+        if (to >= 0) s_tile = to;
+        else if (to == -2 && s_cardN[0]) { s_focus = F_CARDS; s_forYou = 0; s_row = 0; s_col = 0; }
+        if (b & XINPUT_GAMEPAD_X)
         {
-            const int a = (b & XINPUT_GAMEPAD_A) != 0;
-            if (s_rail == HR_SEARCH)
-            {
-                if (a || !s_query[0]) find_keyboard();
-                else s_focus = F_FIND;
-            }
-            if (s_rail == HR_PLUTO && a) { TvScreenOpenMode(1); return HUB_TV; }
-            if (s_rail == HR_TV && a)
-            {
-                if (!g_settings.tvNoWarn) { s_tvWarn = 1; return HUB_STAY; }
-                TvScreenOpenMode(0);
-                return HUB_TV;
-            }
-            if (s_rail == HR_RADIO && a) { RadioScreenOpen(); return HUB_RADIO; }
-            if (s_rail == HR_FILES && a) return HUB_FILES;   // (the file manager; B there comes back here)
-            if (s_rail == HR_MOVIES || s_rail == HR_SERIES || s_rail == HR_FILES)
-            {
-                s_gridFor = -1;
-                grid_sync(grid_shelf());
-                if (s_gridN) s_focus = F_GRID;
-            }
-            if (s_rail == HR_FORYOU && (s_cardN[0] || s_cardN[1] || s_cardN[2]))
+            // the content's language: the next one (TV's lists, the radio's, the films' and series' follow it)
+            g_settings.contentLang = (ContentLang() + 1) % LANG_COUNT;
+            SettingsSave(&g_settings);
+            RadioQuery(RQ_TOP, NULL);
+            s_radioAsk = RQ_TOP;
+            s_gsel[0] = s_gsel[1] = s_gtop[0] = s_gtop[1] = 0;
+        }
+        if (b & XINPUT_GAMEPAD_A)
+        {
+            if (s_tile == HT_PLUTO) { TvScreenOpenMode(1); return HUB_TV; }
+            if (s_tile == HT_TV) { TvScreenOpenMode(0); return HUB_TV; }
+            if (s_tile == HT_RADIO) { RadioScreenOpen(); return HUB_RADIO; }
+            if (s_tile == HT_FILES) return HUB_FILES;   // (the file manager; B there comes back here)
+            if (s_cardN[0] || s_cardN[1] || s_cardN[2])
             {
                 s_focus = F_CARDS;
+                s_forYou = 1;
                 for (s_row = 0; s_row < HUB_ROWS - 1 && !s_cardN[s_row]; s_row++) {}
                 s_col = 0;
             }
-            if (s_rail == HR_LANG && a)
-            {
-                // the content's language: the next one (TV's lists, the radio's, the films' and series' follow it)
-                g_settings.contentLang = (ContentLang() + 1) % LANG_COUNT;
-                SettingsSave(&g_settings);
-                RadioQuery(RQ_TOP, NULL);
-                s_radioAsk = RQ_TOP;
-                s_gsel[0] = s_gsel[1] = s_gtop[0] = s_gtop[1] = 0;
-            }
+            else Toast("Aqu\xC3\xAD aparecer\xC3\xA1 lo que veas y escuches");
         }
         return HUB_STAY;
     }
-    // "Para ti"'s cards
-    if (b & XINPUT_GAMEPAD_B) { s_focus = F_RAIL; return HUB_STAY; }
-    if (b & XINPUT_GAMEPAD_DPAD_LEFT) { if (s_col > 0) s_col--; else s_focus = F_RAIL; }
+    // the cards: "Seguir viendo" under the tiles (its row alone), or "Para ti"'s page (its three rows)
+    if (b & XINPUT_GAMEPAD_B) { s_focus = F_RAIL; if (s_forYou) s_tile = HT_FORYOU; s_forYou = 0; return HUB_STAY; }
+    if ((b & XINPUT_GAMEPAD_DPAD_LEFT) && s_col > 0) s_col--;
     if ((b & XINPUT_GAMEPAD_DPAD_RIGHT) && s_col + 1 < s_cardN[s_row]) s_col++;
-    if (b & XINPUT_GAMEPAD_DPAD_DOWN) { int r = s_row + 1; while (r < HUB_ROWS && !s_cardN[r]) r++; if (r < HUB_ROWS) s_row = r; }
-    if (b & XINPUT_GAMEPAD_DPAD_UP) { int r = s_row - 1; while (r >= 0 && !s_cardN[r]) r--; if (r >= 0) s_row = r; }
+    if (!s_forYou)
+    {
+        if (b & XINPUT_GAMEPAD_DPAD_UP) { s_focus = F_RAIL; return HUB_STAY; }
+    }
+    else
+    {
+        if (b & XINPUT_GAMEPAD_DPAD_DOWN) { int r = s_row + 1; while (r < HUB_ROWS && !s_cardN[r]) r++; if (r < HUB_ROWS) s_row = r; }
+        if (b & XINPUT_GAMEPAD_DPAD_UP) { int r = s_row - 1; while (r >= 0 && !s_cardN[r]) r--; if (r >= 0) s_row = r; }
+    }
     if (s_col >= s_cardN[s_row]) s_col = s_cardN[s_row] ? s_cardN[s_row] - 1 : 0;
     if ((b & XINPUT_GAMEPAD_A) && s_cardN[s_row])
     {
@@ -915,7 +884,7 @@ static void search_field(float x, float y, float w, int lit)
 
 static void center_note(const char *big, const char *small)
 {
-    const float cx = 296 + 470, cy = 76 + 268;
+    const float cx = UI_WIDTH * 0.5f, cy = 76 + 268;
     UiText(UI_BOLD, 20, cx, cy - 16, COL_TEXT, big, UI_CENTER);
     if (small) UiText(UI_REGULAR, 14, cx, cy + 16, COL_DIM, small, UI_CENTER);
 }
@@ -1104,86 +1073,85 @@ static void series_draw(float cx, float ry)
     }
 }
 
+// A home tile: its colour from top to bottom, its symbol, its name and line (the big one's at its foot).
+static void tile_draw(float x, float y, float w, float h, D3DCOLOR top, D3DCOLOR bottom, D3DCOLOR ink, int icon, const char *name,
+                      const char *sub, int big, int sel)
+{
+    if (sel) UiShadow(x - 4, y - 4, w + 8, h + 8, 18, 22, AccentColor(170));
+    UiShadow(x, y + 6, w, h, 16, 16, D3DCOLOR_ARGB(140, 0, 0, 0));
+    UiRoundRect(x, y, w, h, 16, top, bottom);
+    if (big)
+    {
+        UiSetScale(x + 82, y + 86, 3.0f);
+        LLIcon(icon, x + 82, y + 86, ink);
+        UiSetScale(0, 0, 1);
+        UiText(UI_BOLD, 34, x + 24, y + h - 58, ink, name, UI_LEFT);
+        UiText(UI_REGULAR, 16, x + 24, y + h - 26, (ink & 0x00FFFFFF) | 0xB0000000, sub, UI_LEFT);
+    }
+    else
+    {
+        UiSetScale(x + 52, y + h * 0.5f, 1.8f);
+        LLIcon(icon, x + 52, y + h * 0.5f, ink);
+        UiSetScale(0, 0, 1);
+        UiText(UI_BOLD, 22, x + 96, y + h * 0.5f - 14, ink, name, UI_LEFT);
+        UiText(UI_REGULAR, 14, x + 96, y + h * 0.5f + 16, (ink & 0x00FFFFFF) | 0xD0000000, sub, UI_LEFT);
+    }
+    if (sel) UiRoundRing(x - 1, y - 1, w + 2, h + 2, 17, 3, COL_TEXT);
+}
+
 void HubScreenDraw(void)
 {
-    const float rx = 48, ry = 76, rw = 232, rh = 536, cx = 296, cw = 220, ch = 136, gap = 12;
+    const float ry = 76, rh = 536, cx = 176, cw = 222, ch = 136, gap = 16;
     char text[160], fit[160], cc[4];
     int i;
     if (s_watch) { watch_tick(); if (s_watch) { watch_draw(); return; } }
     find_tick();
-    // ---- the rail ----
-    UiPanel(rx, ry, rw, rh, 18);
-    search_field(rx + 10, ry + 12, rw - 20, s_rail == HR_SEARCH && s_focus == F_RAIL);
-    for (int k = 0; k < RAIL_N; k++)
-    {
-        const int i = s_railOrder[k];
-        const float y = ry + 62 + k * RAIL_STEP;
-        const int sel = s_rail == i, lit = sel && s_focus == F_RAIL;
-        const D3DCOLOR col = sel ? COL_TEXT : COL_DIM;
-        if (lit) DrawSelectRow(rx + 8, y, rw - 16, 38);
-        else if (sel) UiRoundRect(rx + 8, y, rw - 16, 38, 10, D3DCOLOR_ARGB(30, 255, 255, 255), D3DCOLOR_ARGB(30, 255, 255, 255));
-        if (s_railCols[i]) UiCircle(rx + 32, y + 19, 12, s_railCols[i]);
-        UiSetScale(rx + 32, y + 19, 0.7f);
-        LLIcon(s_railIcons[i], rx + 32, y + 19, s_railCols[i] ? COL_TEXT : col);
-        UiSetScale(0, 0, 1);
-        UiTextFit(sel ? UI_BOLD : UI_REGULAR, 15, rw - 80, i == HR_TV ? "TV" : L(s_railNames[i]), fit, sizeof(fit));
-        {
-            const float tw = UiText(sel ? UI_BOLD : UI_REGULAR, 15, rx + 54, y + 19, col, fit, UI_LEFT);
-            if (i == HR_TV)
-            {
-                // the experimental mark
-                const float bw = UiTextWidth(UI_BOLD, 10, L("EXPERIMENTAL")) + 12;
-                UiRoundRect(rx + 62 + tw, y + 10, bw, 18, 9, D3DCOLOR_ARGB(255, 240, 170, 60), D3DCOLOR_ARGB(255, 240, 170, 60));
-                UiText(UI_BOLD, 10, rx + 62 + tw + bw * 0.5f, y + 19, D3DCOLOR_ARGB(255, 30, 20, 0), L("EXPERIMENTAL"), UI_CENTER);
-            }
-        }
-    }
-    {
-        // the content's language (A changes it) and the country
-        const float ly = ry + rh - 118;
-        const int lit = s_rail == HR_LANG && s_focus == F_RAIL, cl = ContentLang();
-        UiRect(rx + 16, ly - 8, rw - 32, 1, COL_LINE);
-        if (lit) DrawSelectRow(rx + 8, ly, rw - 16, 52);
-        UiText(UI_BOLD, 11, rx + 20, ly + 16, lit ? COL_TEXT : COL_DIM, L("CONTENIDO EN"), UI_LEFT);
-        UiTextFit(UI_BOLD, 13, rw - 44, LangName(cl >= 0 && cl < LANG_COUNT ? cl : 0), fit, sizeof(fit));
-        UiText(UI_BOLD, 13, rx + 20, ly + 36, D3DCOLOR_ARGB(255, 250, 200, 60), fit, UI_LEFT);
-        AccountCountry(cc, sizeof(cc));
-        UiText(UI_BOLD, 11, rx + 20, ly + 72, COL_DIM, L("PA\xC3\x8DS"), UI_LEFT);
-        UiText(UI_BOLD, 13, rx + 20, ly + 92, COL_TEXT, cc[0] ? cc : "--", UI_LEFT);
-    }
-    // ---- the right side ----
     if (s_focus == F_SERIES) series_draw(cx, ry);
-    else if (s_focus == F_FIND || (s_rail == HR_SEARCH && s_query[0])) find_draw(cx, ry);
-    else if (s_rail == HR_SEARCH) center_note(L("Buscar en todo"), L("Pel\xC3\xAD" "culas, series, canales y emisoras a la vez. A o Y para escribir."));
-    else if (s_focus == F_GRID || s_rail == HR_MOVIES || s_rail == HR_SERIES || s_rail == HR_FILES)
+    else if (s_focus == F_FIND) find_draw(cx, ry);
+    else if (s_focus == F_GRID) grid_draw(cx, ry, 220, ch, 12);
+    else if (s_focus == F_CARDS && s_forYou)
     {
-        grid_draw(cx, ry, cw, ch, gap);
-    }
-    else if (s_rail == HR_FORYOU || s_focus == F_CARDS)
-    {
+        // "Para ti": what was watched and heard last, the favourites, the suggestions in the content's language
         static const char *const rowNames[HUB_ROWS] = { "Seguir viendo y escuchando", "Tus favoritos", "Recomendado en tu idioma" };
-        int row, shown = 0;
+        int row;
         float y = ry;
         for (row = 0; row < HUB_ROWS; row++)
         {
             if (!s_cardN[row]) continue;
-            UiText(UI_BOLD, 15, cx, y + 14, COL_TEXT, L(rowNames[row]), UI_LEFT);
-            for (i = 0; i < s_cardN[row]; i++)
-                card_draw(&s_cards[row][i], cx + i * (cw + gap), y + 30, cw, ch, s_focus == F_CARDS && s_row == row && s_col == i);
+            UiText(UI_BOLD, 15, 48, y + 14, COL_TEXT, L(rowNames[row]), UI_LEFT);
+            for (i = 0; i < s_cardN[row]; i++) card_draw(&s_cards[row][i], 48 + i * (cw + gap), y + 30, cw, ch, s_row == row && s_col == i);
             y += ch + 48;
-            shown++;
         }
-        if (!shown) center_note(L("Aqu\xC3\xAD aparecer\xC3\xA1 lo que veas y escuches"), L("Empieza por TV en vivo o Radio"));
     }
-    else if (s_rail == HR_PLUTO) center_note(L("Pluto TV"), L("Cientos de canales gratis, los de tu pa\xC3\xADs primero"));
-    else if (s_rail == HR_TV || s_rail == HR_RADIO)
+    else
     {
-        const int tv = s_rail == HR_TV;
-        center_note(tv ? L("TV en vivo  " UI_CH_MIDDOT "  experimental") : L("Radio"),
-                    tv ? L("Canales de todo el mundo (iptv-org, Free-TV). Algunos pueden fallar o cerrar LAIKA Launch.") : L("Emisoras de todo el mundo, en tu idioma primero"));
+        // ---- the home page: the tiles, "Seguir viendo" under them ----
+        const int tiles = s_focus == F_RAIL, cl = ContentLang();
+        const D3DCOLOR white = COL_TEXT;
+        float tw;
+        tw = UiText(UI_BOLD, 28, 48, 108, COL_TEXT, "LAIKA Media", UI_LEFT);
+        AccountCountry(cc, sizeof(cc));
+        _snprintf(text, sizeof(text) - 1, L("Contenido en %s  " UI_CH_MIDDOT "  %s"), LangName(cl >= 0 && cl < LANG_COUNT ? cl : 0), cc[0] ? cc : "--");
+        text[sizeof(text) - 1] = 0;
+        UiText(UI_REGULAR, 14, 48 + tw + 18, 110, COL_DIM, text, UI_LEFT);
+        search_field(900, 88, 332, 0);
+        _snprintf(text, sizeof(text) - 1, L("Canales gratis  " UI_CH_MIDDOT "  %s"), cc[0] ? cc : L("tu pa\xC3\xADs"));
+        text[sizeof(text) - 1] = 0;
+        tile_draw(48, 140, 420, 250, D3DCOLOR_ARGB(255, 250, 210, 40), D3DCOLOR_ARGB(255, 150, 90, 10), D3DCOLOR_ARGB(255, 30, 22, 0),
+                  UI_ICON_SCREEN, "Pluto TV", text, 1, tiles && s_tile == HT_PLUTO);
+        tile_draw(488, 140, 364, 120, s_railCols[HR_RADIO], darker(s_railCols[HR_RADIO]), white, UI_ICON_MUSIC, L("Radio"),
+                  L("Emisoras de todo el mundo"), 0, tiles && s_tile == HT_RADIO);
+        tile_draw(488, 270, 364, 120, s_railCols[HR_TV], darker(s_railCols[HR_TV]), white, UI_ICON_SCREEN, L("TV en vivo"),
+                  L("Canales de todo el mundo"), 0, tiles && s_tile == HT_TV);
+        tile_draw(868, 140, 364, 120, D3DCOLOR_ARGB(255, 110, 120, 140), D3DCOLOR_ARGB(255, 62, 68, 82), white, UI_ICON_SAVE, L("Mis archivos"),
+                  L("V\xC3\xAD" "deos y m\xC3\xBAsica de tus unidades"), 0, tiles && s_tile == HT_FILES);
+        tile_draw(868, 270, 364, 120, D3DCOLOR_ARGB(255, 92, 104, 232), D3DCOLOR_ARGB(255, 52, 58, 150), white, UI_ICON_HEART, L("Para ti"),
+                  L("Lo \xC3\xBAltimo, tus favoritos y sugerencias"), 0, tiles && s_tile == HT_FORYOU);
+        UiText(UI_BOLD, 13, 48, 424, COL_DIM, L("SEGUIR VIENDO Y ESCUCHANDO"), UI_LEFT);
+        if (s_cardN[0])
+            for (i = 0; i < s_cardN[0]; i++) card_draw(&s_cards[0][i], 48 + i * (cw + gap), 440, cw, ch, s_focus == F_CARDS && s_col == i);
+        else UiText(UI_REGULAR, 14, 48, 470, COL_DIM, L("Aqu\xC3\xAD aparecer\xC3\xA1 lo que veas y escuches"), UI_LEFT);
     }
-    else if (s_rail == HR_LANG) center_note(L("El idioma del contenido"), L("TV, Radio, Pel\xC3\xAD" "culas y Series muestran primero lo que est\xC3\xA1 en este idioma. A lo cambia."));
-    else center_note(L(s_railNames[s_rail]), L("Muy pronto"));
     {
         // what the radio plays now
         RadioNow now;
@@ -1196,30 +1164,8 @@ void HubScreenDraw(void)
             UiText(UI_REGULAR, 13, UI_WIDTH - 48, ry + rh + 22, D3DCOLOR_ARGB(255, 250, 200, 60), fit, UI_RIGHT);
         }
     }
-    if (s_tvWarn)
-    {
-        // TV's warning over the page
-        const float pw = 500, ph = 270, px = (UI_WIDTH - pw) * 0.5f, py = 210;
-        const D3DCOLOR orange = D3DCOLOR_ARGB(255, 240, 170, 60);
-        float tw, bw;
-        UiRect(-60, -60, UI_WIDTH + 120, UI_HEIGHT + 120, D3DCOLOR_ARGB(150, 0, 0, 0));
-        UiPanel(px, py, pw, ph, 20);
-        UiCircle(px + 52, py + 52, 22, orange);
-        UiText(UI_BOLD, 26, px + 52, py + 52, D3DCOLOR_ARGB(255, 30, 20, 0), "!", UI_CENTER);
-        tw = UiText(UI_BOLD, 22, px + 92, py + 44, COL_TEXT, L("TV en vivo"), UI_LEFT);
-        bw = UiTextWidth(UI_BOLD, 10, L("EXPERIMENTAL")) + 12;
-        UiRoundRect(px + 102 + tw, py + 35, bw, 18, 9, orange, orange);
-        UiText(UI_BOLD, 10, px + 102 + tw + bw * 0.5f, py + 44, D3DCOLOR_ARGB(255, 30, 20, 0), L("EXPERIMENTAL"), UI_CENTER);
-        UiText(UI_REGULAR, 14, px + 92, py + 68, COL_DIM, L("Todav\xC3\xAD" "a en pruebas"), UI_LEFT);
-        UiText(UI_REGULAR, 16, px + 32, py + 112, COL_TEXT, L("Algunos canales pueden tardar, verse mal"), UI_LEFT);
-        UiText(UI_REGULAR, 16, px + 32, py + 136, COL_TEXT, L("o hacer que LAIKA Launch se cierre."), UI_LEFT);
-        UiText(UI_REGULAR, 16, px + 32, py + 172, COL_TEXT, L("Para ver TV sin problemas usa Pluto TV."), UI_LEFT);
-        DrawFooter("A:Entrar|Y:Ir a Pluto TV|X:Entrar y no volver a avisar|B:Volver", NULL);
-        return;
-    }
     if (s_focus == F_SERIES) DrawFooter("A:Ver|LB/RB:Temporada|B:Volver", NULL);
     else if (s_focus == F_GRID && grid_shelf() == SH_SERIES) DrawFooter("A:Episodios|LB/RB:Categor\xC3\xAD" "a|Y:Buscar|B:Volver", NULL);
-    else if (s_rail == HR_LANG && s_focus == F_RAIL) DrawFooter("A:Cambiar idioma|Y:Buscar|B:Volver", NULL);
-    else if (s_rail == HR_FILES && s_focus == F_RAIL) DrawFooter("A:Explorar archivos|Y:Buscar|B:Volver", NULL);
+    else if (s_focus == F_RAIL) DrawFooter("A:Abrir|Y:Buscar|X:Idioma|B:Volver", NULL);
     else DrawFooter("A:Abrir|Y:Buscar|B:Volver", NULL);
 }
