@@ -33,5 +33,7 @@ int UpdateInstallProgress(unsigned *got, unsigned *total);
 // ("1.1") when it is known.
 enum { UPDATE_IDLE = 0, UPDATE_CHECKING, UPDATE_NEWER, UPDATE_UPTODATE, UPDATE_FAILED };
 int UpdateCheckState(char *latest, size_t size);
+// 1 once: the start's check brought this version's plugin (none was here): LAUNCH asks about it (main.cpp).
+int UpdatePluginFetched(void);
 
 #endif

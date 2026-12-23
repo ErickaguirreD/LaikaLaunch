@@ -73,6 +73,21 @@ static int fetch_latest(char *version, size_t size)
     return 0;
 }
 
+static void install_plugin(void);
+static char s_installVersion[32];
+static volatile LONG s_plugFetched;   // the plugin brought now (UpdatePluginFetched)
+
+// No plugin here at all (not in use, nor new, nor set aside, nor waiting to be turned on): a LAUNCH that came from a
+// version whose updater did not know of it (1.4) - this version's own one taken from its release, to be offered.
+static int plugin_missing(void)
+{
+    static const char *const files[4] = { "game:\\laika_plugin.xex", "game:\\laika_plugin_new.xex", "game:\\laika_plugin.xex.off", "game:\\laika_plugin.xex.avail" };
+    int k;
+    for (k = 0; k < 4; k++)
+        if (GetFileAttributesA(files[k]) != (DWORD)-1) return 0;
+    return 1;
+}
+
 static DWORD WINAPI update_thread(LPVOID)
 {
     char latest[32];
@@ -87,8 +102,16 @@ static DWORD WINAPI update_thread(LPVOID)
         InterlockedExchange(&s_checkState, UPDATE_NEWER);
     }
     else InterlockedExchange(&s_checkState, UPDATE_UPTODATE);
+    if (plugin_missing())
+    {
+        strncpy(s_installVersion, s_current, sizeof(s_installVersion) - 1);
+        install_plugin();
+        if (GetFileAttributesA("game:\\laika_plugin.xex.avail") != (DWORD)-1) InterlockedExchange(&s_plugFetched, 1);
+    }
     return 0;
 }
+
+int UpdatePluginFetched(void) { return InterlockedExchange(&s_plugFetched, 0); }
 
 int UpdateCheckNow(const char *current, char *version, size_t size)
 {
@@ -117,7 +140,7 @@ void UpdateCheckStart(const char *current)
 
 // ---- The updater ----
 static volatile LONG s_install;   // UpdateInstallState
-static char s_installVersion[32], s_installWhy[96];
+static char s_installWhy[96];
 static volatile LONG s_installPhase;   // UpdateInstallProgress
 static NetProgress s_installProgress;
 

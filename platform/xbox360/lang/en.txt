@@ -1707,3 +1707,5 @@ e691bdd2 = online
 09c76627 = 1 app
 01c36fac = %d apps
 866f3813 = Error: %s
+23e3d238 = The current version is kept in case you want to go back to it.
+ea3d7665 = New versions are downloaded from GitHub and checked before they are installed. The previous version is kept in case you want to go back to it.

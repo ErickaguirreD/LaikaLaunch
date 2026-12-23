@@ -1707,3 +1707,5 @@ e691bdd2 = online
 53aa9fbc = %d plugins
 09c76627 = 1 app
 01c36fac = %d apps
+23e3d238 = A versão atual fica guardada caso queira voltar a ela.
+ea3d7665 = As versões novas são baixadas do GitHub e verificadas antes de instalar. A versão anterior fica guardada caso queira voltar a ela.

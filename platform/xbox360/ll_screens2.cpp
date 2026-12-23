@@ -995,6 +995,7 @@ static int s_bkDrive;
 static int s_bkConfirm;     // the restore asked: its confirmation shown
 static int s_bkAsked;       // measured since the page was opened
 static int s_upConfirm;     // the update's "install it?" shown
+static int s_confirmSel;    // its (or the restore's) button chosen: 0 the action, 1 Cancelar
 static void (*s_bkFlush)(void);
 void SystemSetBackupFlush(void (*flush)(void)) { s_bkFlush = flush; }
 static int backup_input(WORD b);
@@ -1866,9 +1867,10 @@ static void bk_check(float x, float y, int on, int sel)
 static void bk_button(float x, float y, float w, const char *text, int sel, int primary)
 {
     const D3DCOLOR acc = AccentColor(255);
+    const int light = primary && ((acc >> 16 & 0xFF) * 299 + (acc >> 8 & 0xFF) * 587 + (acc & 0xFF) * 114) / 1000 > 170;
     if (sel) UiRoundRect(x - 4, y - 4, w + 8, 56, 14, 0xFFFFFFFF, 0xFFFFFFFF);
     UiRoundRect(x, y, w, 48, 12, primary ? acc : COL_PANEL2, primary ? acc : COL_PANEL2);
-    UiText(UI_BOLD, 17, x + w * 0.5f, y + 24, primary ? 0xFFFFFFFF : COL_TEXT, text, UI_CENTER);
+    UiText(UI_BOLD, 17, x + w * 0.5f, y + 24, light ? D3DCOLOR_ARGB(255, 20, 22, 30) : primary ? 0xFFFFFFFF : COL_TEXT, text, UI_CENTER);
 }
 
 static void pr_toggle(float x, float y, int on)
@@ -2036,8 +2038,8 @@ static void backup_confirm_draw(void)
             UiText(UI_REGULAR, 16, 454, 334 + n * 32, COL_TEXT, k < 3 ? names[k] : "Portadas y fondos", UI_LEFT);
             n++;
         }
-    bk_button(400, 470, 230, "A  Restaurar", 0, 1);
-    bk_button(650, 470, 230, "B  Cancelar", 0, 0);
+    bk_button(400, 470, 230, "Restaurar", s_confirmSel == 0, 1);
+    bk_button(650, 470, 230, "Cancelar", s_confirmSel == 1, 0);
 }
 
 // The update asked before it starts: what it does, A installs, B leaves it.
@@ -2053,9 +2055,9 @@ static void update_confirm_draw(void)
     UiText(UI_BOLD, 22, 640, 266, COL_TEXT, t, UI_CENTER);
     UiText(UI_REGULAR, 15, 640, 304, COL_DIM, "Se baja de GitHub y se comprueba antes de instalarse.", UI_CENTER);
     UiText(UI_REGULAR, 15, 640, 328, COL_DIM, "Al terminar te pedir\xC3\xA1 reiniciar LAIKA Launch.", UI_CENTER);
-    UiText(UI_REGULAR, 15, 640, 352, COL_DIM, "La versi\xC3\xB3n actual queda guardada como default.xex.bak.", UI_CENTER);
-    bk_button(400, 430, 230, "A  Instalar", 0, 1);
-    bk_button(650, 430, 230, "B  Cancelar", 0, 0);
+    UiText(UI_REGULAR, 15, 640, 352, COL_DIM, "La versi\xC3\xB3n actual queda guardada por si quieres volver a ella.", UI_CENTER);
+    bk_button(400, 430, 230, "Instalar", s_confirmSel == 0, 1);
+    bk_button(650, 430, 230, "Cancelar", s_confirmSel == 1, 0);
 }
 
 // 12: the restore staged, LAUNCH to start again (without saving over it).
@@ -2066,7 +2068,8 @@ static int backup_input(WORD b)
     BackupGetInfo(&bi);
     if (s_bkConfirm)
     {
-        if (b & XINPUT_GAMEPAD_A) { s_bkConfirm = 0; BackupRestoreStart(s_bkDrive); }
+        if (b & (XINPUT_GAMEPAD_DPAD_LEFT | XINPUT_GAMEPAD_DPAD_RIGHT)) s_confirmSel ^= 1;
+        if (b & XINPUT_GAMEPAD_A) { s_bkConfirm = 0; if (!s_confirmSel) BackupRestoreStart(s_bkDrive); }
         if (b & XINPUT_GAMEPAD_B) s_bkConfirm = 0;
         return 0;
     }
@@ -2094,7 +2097,7 @@ static int backup_input(WORD b)
     else if (s_bkSel == BKS_RESTORE)
     {
         if (!bi.latest[0]) Toast("No hay copias en esta unidad");
-        else s_bkConfirm = 1;
+        else { s_bkConfirm = 1; s_confirmSel = 0; }
     }
     return 0;
 }
@@ -2135,7 +2138,7 @@ static void update_draw(void)
     UiText(UI_BOLD, 22, PX, 270, col, line, UI_LEFT);
     {
         char wrap[300];
-        UiTextWrap(UI_REGULAR, 14, PW, 4, "Las versiones nuevas se bajan de github.com/ErickaguirreD/LaikaLaunch y se comprueban antes de instalarse. La versi\xC3\xB3n anterior queda guardada como default.xex.bak.", wrap, sizeof(wrap));
+        UiTextWrap(UI_REGULAR, 14, PW, 4, "Las versiones nuevas se bajan de GitHub y se comprueban antes de instalarse. La versi\xC3\xB3n anterior queda guardada por si quieres volver a ella.", wrap, sizeof(wrap));
         UiText(UI_REGULAR, 14, PX, 320, D3DCOLOR_ARGB(255, 205, 210, 222), wrap, UI_LEFT);
     }
     if (action[0]) UiText(UI_BOLD, 15, PX, 580, AccentColor(255), action, UI_LEFT);
@@ -2430,7 +2433,7 @@ static int update_action(void)
     if (inst == 2) return 11;
     if (inst != 1)
     {
-        if (st == UPDATE_NEWER) s_upConfirm = 1;
+        if (st == UPDATE_NEWER) { s_upConfirm = 1; s_confirmSel = 0; }
         else if (st != UPDATE_CHECKING) UpdateCheckStart(H64_VERSION_STRING);
     }
     return 0;
@@ -2527,7 +2530,8 @@ int SystemScreenInput(WORD b)
         if (s_upConfirm)
         {
             char latest[32];
-            if (b & XINPUT_GAMEPAD_A) { s_upConfirm = 0; if (UpdateCheckState(latest, sizeof(latest)) == UPDATE_NEWER) UpdateInstallStart(latest); }
+            if (b & (XINPUT_GAMEPAD_DPAD_LEFT | XINPUT_GAMEPAD_DPAD_RIGHT)) s_confirmSel ^= 1;
+            if (b & XINPUT_GAMEPAD_A) { s_upConfirm = 0; if (!s_confirmSel && UpdateCheckState(latest, sizeof(latest)) == UPDATE_NEWER) UpdateInstallStart(latest); }
             if (b & XINPUT_GAMEPAD_B) s_upConfirm = 0;
             return 0;
         }
@@ -2790,8 +2794,8 @@ static void draw_page(void)
         s_px = 664;
         s_pw = 544;
         UiSetShift(0, 0, 1);
-        if (s_bkConfirm) { backup_confirm_draw(); DrawFooter("A:Restaurar|B:Cancelar", NULL); return; }
-        if (s_upConfirm) { update_confirm_draw(); DrawFooter("A:Instalar|B:Cancelar", NULL); return; }
+        if (s_bkConfirm) { backup_confirm_draw(); DrawFooter("A:Elegir|B:Cancelar", NULL); return; }
+        if (s_upConfirm) { update_confirm_draw(); DrawFooter("A:Elegir|B:Cancelar", NULL); return; }
         if (s_bkFocus) { DrawFooter("A:Elegir|X:Marcar|DPAD:Mover / unidad|B:Volver", NULL); return; }
         if (s_prFocus) { DrawFooter("A:Cambiar|DPAD:Elegir y cambiar|B:Volver", NULL); return; }
         if (s_dpFocus) { DrawFooter(DlPlugFooter(), NULL); return; }

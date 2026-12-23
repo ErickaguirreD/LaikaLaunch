@@ -7648,6 +7648,7 @@ int __cdecl main()
         disc_update();
         {
             char v[32];
+            if (UpdatePluginFetched()) plug_offer_check();   // (a LAUNCH from 1.4: its plugin just brought)
             if (UpdateCheckTake(v, sizeof(v)))
             {
                 char text[96];

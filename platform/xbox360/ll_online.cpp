@@ -50,7 +50,7 @@ static void parse(char *body, OnlineState *st)
     if (strncmp(body, "OK", 2)) return;
     for (; line && *line; line = next)
     {
-        char *f[9];
+        char *f[10];
         int n;
         next = strchr(line, '\n');
         if (next) *next++ = 0;
