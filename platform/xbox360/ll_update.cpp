@@ -151,6 +151,46 @@ static int write_file(const char *path, const u8 *data, u32 len)
     return fclose(f) == 0 && put == len;
 }
 
+// The release's LAUNCH plugin (laika_plugin.xex + .sha1; a release without them: nothing done), put where it belongs:
+// in use (laika_plugin.xex) - beside it as laika_plugin_new.xex, put in place at the next power-on; set aside after a
+// failure (.off) - the .off made the new one; else laika_plugin.xex.avail, offered once (main.cpp) and in Ajustes.
+static void install_plugin(void)
+{
+    char path[256];
+    u8 *xex = NULL, *sum = NULL, want[20], got[20];
+    u32 xlen = 0, slen = 0;
+    const char *to;
+    _snprintf(path, sizeof(path) - 1, UPDATE_ASSET, s_installVersion, "laika_plugin.xex.sha1");
+    path[sizeof(path) - 1] = 0;
+    if (NetGet(UPDATE_HOST, path, 1, &sum, &slen, 4096, NULL, 0) != 200 || !sum || slen < 40 || !parse_sha1((const char *)sum, want))
+    {
+        free(sum);
+        H64_INFO("[update] no plugin in this release");
+        return;
+    }
+    free(sum);
+    _snprintf(path, sizeof(path) - 1, UPDATE_ASSET, s_installVersion, "laika_plugin.xex");
+    path[sizeof(path) - 1] = 0;
+    if (NetGet(UPDATE_HOST, path, 1, &xex, &xlen, 4u << 20, NULL, 0) != 200 || !xex || xlen < 4096 || memcmp(xex, "XEX2", 4))
+    {
+        free(xex);
+        H64_ERROR("[update] the plugin did not download");
+        return;
+    }
+    {
+        br_sha1_context sc;
+        br_sha1_init(&sc);
+        br_sha1_update(&sc, xex, xlen);
+        br_sha1_out(&sc, got);
+    }
+    if (memcmp(got, want, 20)) { free(xex); H64_ERROR("[update] the plugin's checksum does not match"); return; }
+    to = GetFileAttributesA("game:\\laika_plugin.xex") != (DWORD)-1 ? "game:\\laika_plugin_new.xex"
+        : GetFileAttributesA("game:\\laika_plugin.xex.off") != (DWORD)-1 ? "game:\\laika_plugin.xex.off" : "game:\\laika_plugin.xex.avail";
+    if (write_file(to, xex, xlen)) H64_INFO("[update] plugin %u bytes -> %s", xlen, to);
+    else H64_ERROR("[update] %s not written", to);
+    free(xex);
+}
+
 static DWORD WINAPI install_thread(LPVOID)
 {
     char path[256];
@@ -197,6 +237,7 @@ static DWORD WINAPI install_thread(LPVOID)
         return 0;
     }
     H64_INFO("[update] %s installed (%u bytes), the previous one is default.xex.bak", s_installVersion, xlen);
+    install_plugin();
     InterlockedExchange(&s_install, 2);
     return 0;
 }

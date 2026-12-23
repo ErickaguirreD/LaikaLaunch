@@ -25,6 +25,7 @@
 #include "ll_update.h"
 #include "ll_backup.h"
 #include "ll_parental.h"
+#include "ll_dlplug.h"
 #include "ll_account.h"
 #include "xb_net.h"
 #include "xb_audio.h"
@@ -1002,6 +1003,7 @@ static void bk_date(const char *name, char *out, int size, int shortForm);
 // The parental control's panel (Ajustes > Consola > Control parental; drawn below).
 enum { PR_ON = 0, PR_PIN, PR_PLAY, PR_SETTINGS, PR_HIDDEN, PR_EXIT, PR_COUNT };
 static int s_prFocus, s_prSel, s_prWant;   // s_prWant: its PIN asked to come in
+static int s_dpFocus;                       // DashLaunch's plugins' page has the pad
 static int parental_input(WORD b);
 
 void SystemScreenOpen(void)
@@ -1009,6 +1011,7 @@ void SystemScreenOpen(void)
     s_bkFocus = s_bkConfirm = s_bkAsked = 0;
     s_upConfirm = 0;
     s_prFocus = s_prWant = 0;
+    s_dpFocus = 0;
     BackupStateClear();
     unsigned char in[16], out[16];
     DWORD region = XGetGameRegion();
@@ -1188,13 +1191,13 @@ static int section_action(int sec)
 }
 
 // ---- The six groups and what each lists: settings rows, fan rows, tools (A opens them), facts (shown on the right) ----
-enum { IT_ROW = 0, IT_FAN, IT_ACT, IT_INFO, IT_COMM, IT_UPDATE, IT_BACKUP, IT_PARENTAL, IT_WALL };   // IT_WALL: the wallpapers' page   // IT_PARENTAL: parental control   // IT_BACKUP: the backup to USB   // IT_UPDATE: LAIKA Launch's own updater   // IT_COMM: a community panel (COMM_*)
+enum { IT_ROW = 0, IT_FAN, IT_ACT, IT_INFO, IT_COMM, IT_UPDATE, IT_BACKUP, IT_PARENTAL, IT_WALL, IT_DLPLUG, IT_PLUGSTATE };   // IT_DLPLUG: DashLaunch's plugins' page   // IT_PLUGSTATE: LAUNCH's plugin's state   // IT_WALL: the wallpapers' page   // IT_PARENTAL: parental control   // IT_BACKUP: the backup to USB   // IT_UPDATE: LAIKA Launch's own updater   // IT_COMM: a community panel (COMM_*)
 enum { COMM_SOCIAL = 0, COMM_SUPPORT, COMM_DONATE, COMM_AVATARS };
 struct SetItem { int type, id; };
 // ---- Ajustes as LAIKA 64's settings (its xb_menu.cpp kodi_draw): the sections as tiles; inside one its parts on a side
 // bar and their options under each part's name on the right ----
 #define SECS 8
-#define PARTS_MAX 4
+#define PARTS_MAX 6
 #define PART_ITEMS 12
 struct SetPart { const char *name; unsigned char icon; SetItem items[PART_ITEMS]; };
 struct SetSec { const char *name; unsigned char icon; const char *desc; SetPart parts[PARTS_MAX]; };
@@ -1221,17 +1224,19 @@ static const SetSec s_secs[SECS] = {
         { "Juegos", UI_ICON_LIST, { { IT_ROW, ROW_TRANSDESC }, { IT_ROW, ROW_DISC }, { IT_ACT, 7 }, { IT_ACT, 9 }, { -1, 0 } } } } },
     { "Online", UI_ICON_GLOBE, "Tu cuenta de LAIKA 64, sus perfiles en la consola y los avisos de LAIKA Online.",
       { { "Cuenta", UI_ICON_PERSON, { { IT_ACT, 13 }, { IT_ACT, 14 }, { IT_ACT, 4 }, { -1, 0 } } },
-        { "Avisos", UI_ICON_CHAT, { { IT_ROW, ROW_NROOMS }, { IT_ROW, ROW_NGAMES }, { IT_ROW, ROW_NPLAYERS }, { -1, 0 } } } } },
+        { "Avisos", UI_ICON_CHAT, { { IT_ROW, ROW_NROOMS }, { IT_ROW, ROW_NGAMES }, { IT_ROW, ROW_NPLAYERS }, { -1, 0 } } },
+        { "Avisos en juegos", UI_ICON_PLAY, { { IT_ROW, ROW_GNOTICE }, { IT_ROW, ROW_GINVITE }, { IT_ROW, ROW_GMSG }, { IT_ROW, ROW_GFRIEND }, { -1, 0 } } } } },
     { "Consola", UI_ICON_SYSTEM, "Temperaturas y ventiladores, el FTP, las actualizaciones, la copia de seguridad y el control parental.",
       { { "Temperaturas", UI_ICON_CHART, { { IT_ROW, ROW_TEMPS }, { IT_ROW, ROW_TEMPWARN }, { IT_ROW, ROW_TEMPUNIT }, { -1, 0 } } },
         { "Ventiladores", UI_ICON_SPEAKERS, { { IT_FAN, 0 }, { IT_FAN, 1 }, { IT_FAN, 2 }, { IT_FAN, 4 }, { IT_FAN, 5 }, { IT_FAN, 6 }, { -1, 0 } } },
         { "FTP", UI_ICON_GLOBE, { { IT_ROW, ROW_FTP }, { IT_ROW, ROW_FTPUSER }, { IT_ROW, ROW_FTPPASS }, { IT_ROW, ROW_FTPPORT }, { -1, 0 } } },
         { "Mantenimiento", UI_ICON_LOAD, { { IT_UPDATE, 0 }, { IT_BACKUP, 0 }, { IT_PARENTAL, 0 }, { IT_INFO, SEC_STORAGE }, { IT_INFO, SEC_NET },
-                                           { IT_INFO, SEC_CONSOLE }, { IT_INFO, SEC_TIME }, { IT_INFO, SEC_PLUGINS }, { IT_INFO, SEC_REPORT }, { -1, 0 } } } } },
+                                           { IT_INFO, SEC_CONSOLE }, { IT_INFO, SEC_TIME }, { IT_INFO, SEC_REPORT }, { -1, 0 } } },
+        { "Plugin de LAUNCH", UI_ICON_PLAY, { { IT_PLUGSTATE, 0 }, { IT_ROW, ROW_PGTEMPS }, { IT_ROW, ROW_PGONLINE }, { IT_ROW, ROW_PANYDASH }, { -1, 0 } } } } },
     { "Comunidad", UI_ICON_HEART, "La comunidad de LAIKA 64: Discord y Telegram, apoyar el proyecto y los avatares animados.",
       { { "LAIKA 64", UI_ICON_HEART, { { IT_COMM, COMM_SOCIAL }, { IT_COMM, COMM_SUPPORT }, { IT_COMM, COMM_DONATE }, { IT_COMM, COMM_AVATARS }, { -1, 0 } } } } },
-    { "Herramientas", UI_ICON_SLIDERS, "El clima, buscar un juego, los archivos de la consola, los Title Updates y tu actividad.",
-      { { "Herramientas", UI_ICON_SLIDERS, { { IT_ACT, 10 }, { IT_ACT, 5 }, { IT_ACT, 3 }, { IT_ACT, 8 }, { IT_ACT, 6 }, { -1, 0 } } } } },
+    { "Herramientas", UI_ICON_SLIDERS, "El clima, buscar un juego, los archivos de la consola, los Title Updates, tu actividad y los plugins de DashLaunch.",
+      { { "Herramientas", UI_ICON_SLIDERS, { { IT_ACT, 10 }, { IT_ACT, 5 }, { IT_ACT, 3 }, { IT_ACT, 8 }, { IT_ACT, 6 }, { IT_DLPLUG, 0 }, { -1, 0 } } } } },
 };
 // each section's colour (LAIKA 64's kodi_colour for the same symbols; the selection's for the others)
 static D3DCOLOR sec_colour(int sec)
@@ -1314,6 +1319,8 @@ static const char *item_name(const SetItem *it)
     case IT_BACKUP: return "Copia de seguridad";
     case IT_PARENTAL: return "Control parental";
     case IT_WALL: return "Fondos de pantalla";
+    case IT_DLPLUG: return "Plugins de DashLaunch";
+    case IT_PLUGSTATE: return "Estado del plugin";
     case IT_COMM:
         return it->id == COMM_SUPPORT ? "Apoya LAIKA" : it->id == COMM_DONATE ? "Donar" : it->id == COMM_SOCIAL ? "Discord y Telegram" : "Avatares animados";
     }
@@ -1332,6 +1339,8 @@ static unsigned char item_icon(const SetItem *it)
     case IT_BACKUP: return UI_ICON_SAVE;
     case IT_PARENTAL: return UI_ICON_PERSON;
     case IT_WALL: return UI_ICON_FRAME;
+    case IT_DLPLUG: return UI_ICON_SLIDERS;
+    case IT_PLUGSTATE: return UI_ICON_INFO;
     case IT_COMM: return it->id == COMM_SUPPORT ? UI_ICON_HEART : it->id == COMM_DONATE ? UI_ICON_TROPHY : it->id == COMM_SOCIAL ? UI_ICON_CHAT : UI_ICON_PERSON;
     }
     return UI_ICON_SLIDERS;
@@ -1661,6 +1670,14 @@ static void item_value(const SetItem *it, char *out, int size, int *swatch)
     else if (it->type == IT_PARENTAL)
     {
         _snprintf(out, size - 1, "%s", ParentalGet()->on ? L("Activado") : L("Desactivado"));
+        out[size - 1] = 0;
+    }
+    else if (it->type == IT_PLUGSTATE) PluginStateText(out, size);
+    else if (it->type == IT_DLPLUG)
+    {
+        int k, n = 0;
+        for (k = 0; k < 5; k++) n += s_sys.plugin[k][0] != 0;
+        _snprintf(out, size - 1, n == 1 ? L("1 plugin") : L("%d plugins"), n);
         out[size - 1] = 0;
     }
     else if (it->type == IT_BACKUP)
@@ -2402,7 +2419,8 @@ static void wall_draw(void)
 // ---- Input ----
 static int is_panel(const SetItem *it)
 {
-    return it->type == IT_INFO || it->type == IT_COMM || it->type == IT_UPDATE || it->type == IT_BACKUP || it->type == IT_PARENTAL;
+    return it->type == IT_INFO || it->type == IT_COMM || it->type == IT_UPDATE || it->type == IT_BACKUP || it->type == IT_PARENTAL ||
+           it->type == IT_DLPLUG;
 }
 
 static int update_action(void)
@@ -2476,6 +2494,22 @@ int SystemScreenInput(WORD b)
         }
         s_prFocus = 0;
     }
+    if (s_dpFocus)
+    {
+        if (s_rowSel < s_itemCount && s_items[s_rowSel].type == IT_DLPLUG && DlPlugInput(b)) return 0;
+        s_dpFocus = 0;
+        s_detail = 0;
+        {
+            // (launch.ini may have changed: its facts read again)
+            int k;
+            memset(s_sys.plugin, 0, sizeof(s_sys.plugin));
+            memset(s_sys.pluginLoaded, 0, sizeof(s_sys.pluginLoaded));
+            read_dashlaunch();
+            for (k = 0; k < 5; k++)
+                if (s_sys.plugin[k][0]) s_sys.pluginLoaded[k] = module_loaded(file_part(s_sys.plugin[k]));
+        }
+        return 0;
+    }
     if (s_bkFocus || s_bkConfirm)
     {
         if (s_rowSel < s_itemCount && s_items[s_rowSel].type == IT_BACKUP)
@@ -2533,6 +2567,8 @@ int SystemScreenInput(WORD b)
                 return it->id;
             }
             if (it->type == IT_WALL) { s_wallPage = 1; s_wallSel = 0; UiWallpaperRescan(); return 0; }
+            if (it->type == IT_PLUGSTATE) { PluginRetry(); return 0; }
+            if (it->type == IT_DLPLUG) { DlPlugOpen(); s_dpFocus = 1; s_detail = 1; return 0; }
             if (is_panel(it)) s_detail = 1;
             if (it->type == IT_PARENTAL)
             {
@@ -2672,6 +2708,8 @@ static const char *item_help(const SetItem *it)
     case IT_UPDATE: return "Busca la \xC3\xBAltima versi\xC3\xB3n de LAIKA Launch y la instala (A para abrir).";
     case IT_BACKUP: return "Guarda en un USB tus ajustes, tu biblioteca y tus datos, o los restaura (A para abrir).";
     case IT_PARENTAL: return "Un PIN para jugar a ciertos juegos o para entrar en Ajustes (A para abrir).";
+    case IT_DLPLUG: return "Los plugins que DashLaunch carga al encender (launch.ini): a\xC3\xB1" "adir, quitar, desactivar u ordenar (A para abrir).";
+    case IT_PLUGSTATE: return "Si el plugin de LAUNCH est\xC3\xA1 cargado. Si se apart\xC3\xB3 tras un fallo, A lo vuelve a poner.";
     case IT_COMM: return "La comunidad de LAIKA 64 y c\xC3\xB3mo apoyarla (A para abrir).";
     case IT_INFO:
         switch (it->id)
@@ -2748,6 +2786,7 @@ static void draw_page(void)
         else if (it->type == IT_UPDATE) update_draw();
         else if (it->type == IT_BACKUP) backup_draw();
         else if (it->type == IT_PARENTAL) parental_draw();
+        else if (it->type == IT_DLPLUG) DlPlugDraw(PX, PW, s_dpFocus);
         s_px = 664;
         s_pw = 544;
         UiSetShift(0, 0, 1);
@@ -2755,6 +2794,7 @@ static void draw_page(void)
         if (s_upConfirm) { update_confirm_draw(); DrawFooter("A:Instalar|B:Cancelar", NULL); return; }
         if (s_bkFocus) { DrawFooter("A:Elegir|X:Marcar|DPAD:Mover / unidad|B:Volver", NULL); return; }
         if (s_prFocus) { DrawFooter("A:Cambiar|DPAD:Elegir y cambiar|B:Volver", NULL); return; }
+        if (s_dpFocus) { DrawFooter(DlPlugFooter(), NULL); return; }
         DrawFooter(it->type == IT_INFO || it->type == IT_UPDATE ? "A:Abrir|B:Volver" : "B:Volver", NULL);
         return;
     }

@@ -16,7 +16,7 @@
 #include "ll_ss.h"
 #include "../../core/common/h64_log.h"
 
-enum { GO_CLOSED = 0, GO_MENU, GO_COVERS, GO_BG, GO_NAMES, GO_FILES, GO_MOVE };   // GO_MOVE: the sections to move it to
+enum { GO_CLOSED = 0, GO_MENU, GO_COVERS, GO_BG, GO_NAMES, GO_FILES, GO_MOVE, GO_DELETE };   // GO_MOVE: the sections to move it to; GO_DELETE: its confirmation
 static int s_state;
 static Game *s_game;
 static int s_sel;
@@ -241,15 +241,15 @@ static void rename_poll(void)
 
 // ---- Opening, closing ----
 // The options: each group's rows (ACT_*), in plain words.
-enum { ACT_RENAME = 0, ACT_COVER, ACT_BG, ACT_NAMES, ACT_HIDE, ACT_RESCRAPE, ACT_TU, ACT_CONTENT, ACT_INFO, ACT_LOCK, ACT_MOVE, ACT_COUNT };
+enum { ACT_RENAME = 0, ACT_COVER, ACT_BG, ACT_NAMES, ACT_HIDE, ACT_RESCRAPE, ACT_TU, ACT_CONTENT, ACT_INFO, ACT_LOCK, ACT_MOVE, ACT_DELETE, ACT_COUNT };
 static const char *const s_actNames[ACT_COUNT] = { "Cambiar nombre", "Cambiar portada", "Cambiar fondo", "Nombre de tu regi\xC3\xB3n",
                                                    "Ocultar de la biblioteca", "Buscar de nuevo portada y datos", "Actualizaciones (TU)",
                                                    "Partidas y contenido", "Informaci\xC3\xB3n t\xC3\xA9" "cnica", "Bloquear con PIN",
-                                                   "Mover a otra secci\xC3\xB3n" };
+                                                   "Mover a otra secci\xC3\xB3n", "Eliminar juego" };
 static const unsigned char s_actIcons[ACT_COUNT] = { UI_ICON_INTERFACE, UI_ICON_FRAME, UI_ICON_TEXTURE, UI_ICON_GLOBE, UI_ICON_EYE, UI_ICON_RESET,
-                                                     UI_ICON_LOAD, UI_ICON_SAVE, UI_ICON_INFO, UI_ICON_NONE, UI_ICON_LIST };   // (the padlock drawn)
+                                                     UI_ICON_LOAD, UI_ICON_SAVE, UI_ICON_INFO, UI_ICON_NONE, UI_ICON_LIST, UI_ICON_NONE };   // (the padlock and the bin drawn)
 static const int s_groupLook[] = { ACT_COVER, ACT_BG, ACT_RENAME, ACT_NAMES };
-static const int s_groupMore[] = { ACT_TU, ACT_CONTENT, ACT_MOVE, ACT_HIDE, ACT_LOCK, ACT_RESCRAPE, ACT_INFO };
+static const int s_groupMore[] = { ACT_TU, ACT_CONTENT, ACT_MOVE, ACT_HIDE, ACT_LOCK, ACT_RESCRAPE, ACT_INFO, ACT_DELETE };
 static const int *s_rows = s_groupMore;
 static int s_rowCount = 7, s_group = GOGROUP_MORE;
 #define MENU_ROWS s_rowCount
@@ -267,12 +267,121 @@ void GameOptsOpenGroup(Game *g, int group)
     s_game = g;
     s_group = group;
     s_rows = group == GOGROUP_LOOK ? s_groupLook : s_groupMore;
-    s_rowCount = group == GOGROUP_LOOK ? 4 : 7;
+    // (a game on the disc in the tray: nothing to delete, the row left out)
+    s_rowCount = group == GOGROUP_LOOK ? 4 : _strnicmp(g->path, "dvd", 3) && _strnicmp(g->path, "cdrom", 5) ? 8 : 7;
     s_state = GO_MENU;
     s_sel = 0;
 }
 
 void GameOptsOpen(Game *g) { GameOptsOpenGroup(g, GOGROUP_MORE); }
+
+// ---- Eliminar juego (proto_eliminar): what goes - a folder game's folder, a package (GOD, Arcade) and its .data -
+// counted, then deleted, on a thread; Cancelar chosen first, A held 2 s to delete ----
+enum { DEL_COUNTING = 0, DEL_READY, DEL_REFUSED, DEL_DELETING, DEL_DONE, DEL_FAILED };
+static volatile LONG s_delState;
+static int s_delSel, s_delTargets;
+static float s_delHold;                 // when A began to be held on "Eliminar" (0 not held)
+static char s_delTarget[2][300], s_delWhy[96];
+static volatile LONG s_delFiles;
+static volatile __int64 s_delBytes;
+
+static void del_walk(const char *path, int remove)
+{
+    WIN32_FIND_DATA fd;
+    HANDLE h;
+    char pattern[320], sub[320];
+    DWORD a = GetFileAttributesA(path);
+    if (a == 0xFFFFFFFF) return;
+    if (!(a & FILE_ATTRIBUTE_DIRECTORY))
+    {
+        WIN32_FILE_ATTRIBUTE_DATA d;
+        if (remove) { SetFileAttributesA(path, FILE_ATTRIBUTE_NORMAL); DeleteFileA(path); }
+        else if (GetFileAttributesExA(path, GetFileExInfoStandard, &d)) s_delBytes += ((__int64)d.nFileSizeHigh << 32) | d.nFileSizeLow;
+        InterlockedIncrement(&s_delFiles);
+        return;
+    }
+    _snprintf(pattern, sizeof(pattern) - 1, "%s\\*", path);
+    pattern[sizeof(pattern) - 1] = 0;
+    h = FindFirstFile(pattern, &fd);
+    if (h != INVALID_HANDLE_VALUE)
+    {
+        do
+        {
+            if (!strcmp(fd.cFileName, ".") || !strcmp(fd.cFileName, "..")) continue;
+            _snprintf(sub, sizeof(sub) - 1, "%s\\%s", path, fd.cFileName);
+            sub[sizeof(sub) - 1] = 0;
+            del_walk(sub, remove);
+        } while (FindNextFile(h, &fd));
+        FindClose(h);
+    }
+    if (remove) RemoveDirectoryA(path);
+}
+
+static DWORD WINAPI del_thread(LPVOID param)
+{
+    const int remove = param != NULL;
+    int k;
+    s_delFiles = 0;
+    if (!remove) s_delBytes = 0;
+    for (k = 0; k < s_delTargets; k++) del_walk(s_delTarget[k], remove);
+    if (!remove) { InterlockedExchange(&s_delState, DEL_READY); return 0; }
+    for (k = 0; k < s_delTargets; k++)
+        if (GetFileAttributesA(s_delTarget[k]) != 0xFFFFFFFF) { InterlockedExchange(&s_delState, DEL_FAILED); return 0; }
+    InterlockedExchange(&s_delState, DEL_DONE);
+    return 0;
+}
+
+static void del_start(int remove)
+{
+    HANDLE t = CreateThread(NULL, 64 * 1024, del_thread, remove ? (LPVOID)1 : NULL, CREATE_SUSPENDED, NULL);
+    if (t) { XSetThreadProcessor(t, 5); ResumeThread(t); CloseHandle(t); }
+    else InterlockedExchange(&s_delState, remove ? DEL_FAILED : DEL_READY);
+}
+
+// What would go, and whether it may: never a drive's root, LAUNCH itself, nor a folder holding other games.
+static void del_open(void)
+{
+    char folder[300];
+    char *cut;
+    int k;
+    s_state = GO_DELETE;
+    s_delSel = 0;
+    s_delHold = 0;
+    s_delTargets = 0;
+    s_delWhy[0] = 0;
+    s_delBytes = 0;
+    s_delFiles = 0;
+    if (s_game->titleId == 0x4C4C4E43) { strcpy(s_delWhy, L("LAIKA Launch no se puede eliminar desde aqu\xC3\xAD")); s_delState = DEL_REFUSED; return; }
+    if (s_game->kind == KIND_STFS)
+    {
+        // a package: its file and the .data folder beside it (the title's DLC and updates, in other folders, stay)
+        _snprintf(s_delTarget[s_delTargets++], 300, "%s", s_game->path);
+        _snprintf(s_delTarget[s_delTargets], 300, "%s.data", s_game->path);
+        if (GetFileAttributesA(s_delTarget[s_delTargets]) != 0xFFFFFFFF) s_delTargets++;
+    }
+    else
+    {
+        _snprintf(folder, sizeof(folder) - 1, "%s", s_game->path);
+        folder[sizeof(folder) - 1] = 0;
+        cut = strrchr(folder, '\\');
+        if (cut) *cut = 0;
+        if (!cut || !strchr(folder, '\\')) { strcpy(s_delWhy, L("Est\xC3\xA1 en la ra\xC3\xADz de la unidad: b\xC3\xB3rralo desde Archivos")); s_delState = DEL_REFUSED; return; }
+        for (k = 0; k < GamesCount(); k++)
+        {
+            const Game *o = GameAt(k);
+            const size_t n = strlen(folder);
+            if (o != s_game && !_strnicmp(o->path, folder, n) && o->path[n] == '\\')
+            {
+                strcpy(s_delWhy, L("En su carpeta hay otros juegos: b\xC3\xB3rralo desde Archivos"));
+                s_delState = DEL_REFUSED;
+                return;
+            }
+        }
+        _snprintf(s_delTarget[s_delTargets++], 300, "%s", folder);
+    }
+    s_delState = DEL_COUNTING;
+    del_start(0);
+}
 
 int GameOptsActive(void) { return s_state != GO_CLOSED; }
 
@@ -357,6 +466,7 @@ void GameOptsInput(WORD b)
                 for (k = 0; k <= CAT_COUNT; k++)
                     if (GamesSectionAt(k) == s_game->catHand) s_sel = k;
             }
+            else if (act == ACT_DELETE) del_open();
             else if (act == ACT_HIDE)
             {
                 s_game->hidden = !s_game->hidden;
@@ -377,6 +487,28 @@ void GameOptsInput(WORD b)
                 GameEdited(s_game, EDIT_RESCRAPE | EDIT_BACKGROUND);
                 Toast("Buscando portada, nombre y fondo" UI_CH_ELLIPSIS);
                 s_state = GO_CLOSED;
+            }
+        }
+        break;
+    case GO_DELETE:
+        if (s_delState == DEL_DELETING) break;
+        if (s_delState == DEL_DONE) { s_wants = GOWANT_DELETED; s_state = GO_CLOSED; break; }
+        if (b & XINPUT_GAMEPAD_B) { s_state = GO_MENU; s_sel = MENU_ROWS - 1; break; }
+        if (s_delState == DEL_REFUSED || s_delState == DEL_FAILED) { if (b & XINPUT_GAMEPAD_A) { s_state = GO_MENU; s_sel = MENU_ROWS - 1; } break; }
+        if (b & (XINPUT_GAMEPAD_DPAD_LEFT | XINPUT_GAMEPAD_DPAD_RIGHT)) { s_delSel ^= 1; s_delHold = 0; }
+        if ((b & XINPUT_GAMEPAD_A) && !s_delSel) { s_state = GO_MENU; s_sel = MENU_ROWS - 1; break; }
+        if (s_delSel && s_delState == DEL_READY)
+        {
+            XINPUT_STATE st;
+            const int held = XInputGetState(0, &st) == ERROR_SUCCESS && (st.Gamepad.wButtons & XINPUT_GAMEPAD_A);
+            if (!held) s_delHold = 0;
+            else if (!s_delHold) s_delHold = UiTime();
+            else if (UiTime() - s_delHold >= 2.0f)
+            {
+                s_delHold = 0;
+                H64_INFO("[gameopts] deleting %s (%d places)", s_game->path, s_delTargets);
+                InterlockedExchange(&s_delState, DEL_DELETING);
+                del_start(1);
             }
         }
         break;
@@ -539,6 +671,78 @@ void GameOptsUpdate(void)
 }
 
 // ---- Drawing ----
+// A bin: its lid, handle and body with three lines.
+static void draw_bin(float cx, float cy, D3DCOLOR c)
+{
+    UiRect(cx - 11, cy - 8, 22, 2, c);
+    UiRect(cx - 4, cy - 12, 8, 2, c);
+    UiRoundRing(cx - 8, cy - 5, 16, 18, 2, 2, c);
+    UiRect(cx - 3.5f, cy - 1, 1.5f, 10, c);
+    UiRect(cx - 0.75f, cy - 1, 1.5f, 10, c);
+    UiRect(cx + 2, cy - 1, 1.5f, 10, c);
+}
+
+static void draw_delete(void)
+{
+    const float w = 720, h = 400, x = (UI_WIDTH - w) * 0.5f, y = (UI_HEIGHT - h) * 0.5f, bw = (w - 90) / 2, by = y + h - 96;
+    const D3DCOLOR red = D3DCOLOR_ARGB(255, 232, 72, 72);
+    const int st = (int)s_delState;
+    char t[160], fit[160];
+    int k;
+    UiRect(0, 0, UI_WIDTH, UI_HEIGHT, D3DCOLOR_ARGB(170, 4, 5, 10));
+    UiShadow(x, y + 12, w, h, 20, 40, D3DCOLOR_ARGB(170, 0, 0, 0));
+    UiRoundRect(x, y, w, h, UiPanelRadius(20), D3DCOLOR_ARGB(252, 30, 24, 30), D3DCOLOR_ARGB(252, 22, 18, 24));
+    UiRoundRing(x, y, w, h, UiPanelRadius(20), 2, red);
+    DrawGameCover(s_game, x + 30, y + 30, 150, 210);
+    UiText(UI_BOLD, 24, x + 204, y + 46, COL_TEXT, st == DEL_DONE ? "Juego eliminado" : "\xC2\xBF" "Eliminar este juego?", UI_LEFT);
+    UiTextFit(UI_BOLD, 17, w - 230, s_game->name, fit, sizeof(fit));
+    UiText(UI_BOLD, 17, x + 204, y + 80, COL_TEXT, fit, UI_LEFT);
+    for (k = 0; k < s_delTargets && k < 1; k++)
+    {
+        UiTextFit(UI_REGULAR, 13, w - 230, s_delTarget[k], fit, sizeof(fit));
+        UiText(UI_REGULAR, 13, x + 204, y + 108, COL_DIM, fit, UI_LEFT);
+    }
+    if (st == DEL_COUNTING) _snprintf(t, sizeof(t) - 1, L("Calculando" UI_CH_ELLIPSIS "  %d archivos"), (int)s_delFiles);
+    else if (st == DEL_DELETING) _snprintf(t, sizeof(t) - 1, L("Eliminando" UI_CH_ELLIPSIS "  %d archivos"), (int)s_delFiles);
+    else if (s_delBytes >= (__int64)1 << 30) _snprintf(t, sizeof(t) - 1, L("%.1f GB  " UI_CH_MIDDOT "  %d archivos"), (double)s_delBytes / (1 << 30), (int)s_delFiles);
+    else _snprintf(t, sizeof(t) - 1, L("%d MB  " UI_CH_MIDDOT "  %d archivos"), (int)(s_delBytes >> 20), (int)s_delFiles);
+    t[sizeof(t) - 1] = 0;
+    if (st != DEL_REFUSED) UiText(UI_REGULAR, 13, x + 204, y + 130, COL_DIM, t, UI_LEFT);
+    if (st == DEL_REFUSED || st == DEL_FAILED)
+    {
+        UiCircle(x + 210, y + 166, 4, red);
+        UiText(UI_REGULAR, 13, x + 222, y + 166, D3DCOLOR_ARGB(255, 240, 170, 170), st == DEL_FAILED ? L("No se pudo borrar todo: mira la carpeta en Archivos") : s_delWhy, UI_LEFT);
+        UiRoundRect(x + 30, by, w - 60, 56, 12, D3DCOLOR_ARGB(255, 48, 52, 70), D3DCOLOR_ARGB(255, 48, 52, 70));
+        UiRoundRing(x + 30, by, w - 60, 56, 12, 3, COL_TEXT);
+        UiText(UI_BOLD, 18, x + w * 0.5f, by + 28, COL_TEXT, "Volver", UI_CENTER);
+        DrawFooter("A:Volver|B:Volver", NULL);
+        return;
+    }
+    UiCircle(x + 210, y + 166, 4, red);
+    UiText(UI_REGULAR, 13, x + 222, y + 166, D3DCOLOR_ARGB(255, 240, 170, 170), s_game->kind == KIND_STFS ? L("Se borra su paquete del disco. No se puede deshacer.") :
+           L("Se borra su carpeta del disco. No se puede deshacer."), UI_LEFT);
+    UiCircle(x + 210, y + 190, 4, COL_GREEN);
+    UiText(UI_REGULAR, 13, x + 222, y + 190, D3DCOLOR_ARGB(255, 180, 230, 180), "Tus partidas guardadas y su portada se quedan.", UI_LEFT);
+    for (k = 0; k < 2; k++)
+    {
+        const float bx = x + 30 + k * (bw + 30);
+        const int sel = k == s_delSel;
+        const D3DCOLOR fill = k ? (sel ? D3DCOLOR_ARGB(255, 150, 36, 44) : D3DCOLOR_ARGB(255, 90, 28, 34)) : D3DCOLOR_ARGB(255, 48, 52, 70);
+        UiRoundRect(bx, by, bw, 56, 12, fill, fill);
+        if (sel) UiRoundRing(bx, by, bw, 56, 12, 3, COL_TEXT);
+        UiText(UI_BOLD, k ? 16 : 18, bx + bw * 0.5f, by + 28, COL_TEXT, k ? (st == DEL_DELETING ? "Eliminando" UI_CH_ELLIPSIS : "Mant\xC3\xA9n A para eliminar") : "Cancelar", UI_CENTER);
+        if (k && (s_delHold > 0 || st == DEL_DELETING))
+        {
+            float f = st == DEL_DELETING ? 1.0f : (UiTime() - s_delHold) / 2.0f;
+            if (f > 1) f = 1;
+            UiRoundRect(bx + 4, by + 50, (bw - 8) * f, 4, 2, red, red);
+        }
+    }
+    if (st == DEL_COUNTING) UiText(UI_REGULAR, 11, x + 60 + bw * 1.5f, by + 72, COL_DIM, "Calculando su tama\xC3\xB1o" UI_CH_ELLIPSIS, UI_CENTER);
+    else UiText(UI_REGULAR, 11, x + 60 + bw * 1.5f, by + 72, COL_DIM, "(2 segundos: la barra se llena)", UI_CENTER);
+    DrawFooter("A:Elegir|B:Cancelar", NULL);
+}
+
 static void draw_menu(void)
 {
     const float w = 540, rowH = 74, h = 76 + s_rowCount * rowH, x = (UI_WIDTH - w) * 0.5f, y = (UI_HEIGHT - h) * 0.5f;
@@ -556,9 +760,10 @@ static void draw_menu(void)
         if (sel) DrawSelectRow(x + 14, ry, w - 28, rowH - 8);
         UiSetScale(x + 56, ry + (rowH - 8) * 0.5f, 1.3f);
         if (act == ACT_LOCK) ParentalLockIcon(x + 56, ry + (rowH - 8) * 0.5f + 2, 20, sel ? COL_TEXT : COL_DIM);
+        else if (act == ACT_DELETE) draw_bin(x + 56, ry + (rowH - 8) * 0.5f, D3DCOLOR_ARGB(255, 232, 72, 72));
         else LLIconCol(s_actIcons[act], x + 56, ry + (rowH - 8) * 0.5f, sel);
         UiSetScale(0, 0, 1);
-        UiText(sel ? UI_BOLD : UI_REGULAR, 18, x + 92, ry + 22, COL_TEXT, act == ACT_HIDE && s_game->hidden ? "Mostrar en la biblioteca" :
+        UiText(sel ? UI_BOLD : UI_REGULAR, 18, x + 92, ry + 22, act == ACT_DELETE ? D3DCOLOR_ARGB(255, 240, 96, 96) : COL_TEXT, act == ACT_HIDE && s_game->hidden ? "Mostrar en la biblioteca" :
                  act == ACT_LOCK && ParentalLocked(s_game->path) ? "Desbloquear" : s_actNames[act], UI_LEFT);
         switch (act)
         {
@@ -573,6 +778,7 @@ static void draw_menu(void)
         case ACT_RESCRAPE: _snprintf(sub, sizeof(sub) - 1, "Si sali\xC3\xB3 el juego equivocado"); break;
         case ACT_LOCK: _snprintf(sub, sizeof(sub) - 1, "%s", ParentalLocked(s_game->path) ? L("Pide el PIN para jugar") : L("Pedir\xC3\xA1 el PIN del control parental para jugar")); break;
         case ACT_TU: _snprintf(sub, sizeof(sub) - 1, "Bajar y activar actualizaciones de XboxUnity"); break;
+        case ACT_DELETE: _snprintf(sub, sizeof(sub) - 1, "%s", s_game->kind == KIND_STFS ? L("Borra su paquete del disco") : L("Borra su carpeta del disco")); break;
         case ACT_CONTENT: _snprintf(sub, sizeof(sub) - 1, "Guardados, DLC y temas de este juego"); break;
         case ACT_MOVE:
             _snprintf(sub, sizeof(sub) - 1, L(s_game->catHand ? "Ahora en %s (elegida a mano)" : "Ahora en %s"), L(GamesSectionName(s_game->cat + 1)));
@@ -783,5 +989,6 @@ void GameOptsDraw(void)
     case GO_NAMES: draw_names(); break;
     case GO_FILES: draw_files(); break;
     case GO_MOVE: draw_move(); break;
+    case GO_DELETE: draw_delete(); break;
     }
 }

@@ -28,6 +28,8 @@
 #include "ll_files.h"
 #include "ll_ftp.h"
 #include "ll_parental.h"
+#include "ll_dlplug.h"
+#include "ll_play360.h"
 #include "ll_fx.h"
 #include "ll_gameopts.h"
 #include "ll_icons.h"
@@ -40,12 +42,14 @@
 #include "ll_avatars.h"
 #include "xb_launch_name.h"
 #include "xb_laika_head.h"
+#include "xb_classic_x.h"
 #include "ll_update.h"
 #include "ll_backup.h"
 #include "ll_account.h"
 #include "ll_games.h"
 #include "ll_media.h"
 #include "ll_online.h"
+#include "ll_social.h"
 #include "ll_scrape.h"
 #include "ll_smc.h"
 #include "ll_texload.h"
@@ -112,8 +116,10 @@ int IsPackage(const char *path)
 // (ordinal 599), which mounts it and starts the default.xex in it - XLaunchNewImage on a package went back to the
 // Xbox dashboard. A package is given the device's path (\Device\Mass0\...: our drive names go with LAUNCH); an
 // .xex its path as it is (as always). Returns only when the title did not start.
+static void plugin_leaving(void);
 void LaunchImage(const char *path)
 {
+    plugin_leaving();   // (a game started: the plugin's guard taken away - it loaded fine)
     if (IsPackage(path))
     {
         char dev[300];
@@ -135,6 +141,105 @@ void LaunchImage(const char *path)
 }
 
 // Internet for every title started after LAUNCH (YouTube, Xuper360, Orbita...): homebrew without
+// LAUNCH's plugin (platform/xbox360/plugin, "Plan del plugin de LAIKA Launch"): a system DLL that stays loaded beside
+// every game. Loaded here once a boot when laika_plugin.xex sits in LAUNCH's folder (no launch.ini line: a plugin that
+// failed never stops the console from starting). Phase 1: only on the consoles it is put on to be tried.
+// A guard: a mark left before loading it, gone a minute later (plugin_settled). Still there at the next start = the
+// console fell over with it: the plugin is set aside (laika_plugin.xex.off) and LAUNCH goes on without it.
+#define PLUGIN_FILE "game:\\laika_plugin.xex"
+#define PLUGIN_MARK "game:\\data\\plugin_try.txt"
+extern "C" LONG __stdcall XexLoadImage(const char *name, DWORD flags, DWORD version, PHANDLE handle);
+static DWORD s_pluginAt;   // when it was loaded (0: not this start)
+static void plugin_load(void)
+{
+    HANDLE h = NULL;
+    LONG st;
+    FILE *f;
+    int tries = 0;
+    if (GetFileAttributesA("game:\\laika_plugin_new.xex") != (DWORD)-1 &&
+        !(XexGetModuleHandle("laika_plugin.xex", &h) >= 0 && h))
+    {
+        // a new plugin, put in place while laika_plugin.xex is not the one loaded (in use until the console is off)
+        DeleteFileA(PLUGIN_FILE);
+        MoveFileA("game:\\laika_plugin_new.xex", PLUGIN_FILE);
+        DeleteFileA(PLUGIN_MARK);
+        H64_INFO("[plugin] new version put in place");
+    }
+    PluginIniRefresh();   // (with any dashboard: launch.ini's copy made new for the next power-on)
+    if (PluginLoadedAny()) { H64_INFO("[plugin] already loaded"); return; }
+    if (GetFileAttributesA(PLUGIN_FILE) == (DWORD)-1) return;
+    if ((f = fopen(PLUGIN_MARK, "r")) != NULL)
+    {
+        // the mark of a load that did not settle: once can be the console turned off in that minute; twice in a row,
+        // it is set aside
+        tries = fgetc(f) == '2' ? 2 : 1;
+        fclose(f);
+    }
+    if (tries >= 2)
+    {
+        DeleteFileA(PLUGIN_FILE ".off");
+        MoveFileA(PLUGIN_FILE, PLUGIN_FILE ".off");
+        DeleteFileA(PLUGIN_MARK);
+        H64_ERROR("[plugin] two loads did not settle: set aside (laika_plugin.xex.off)");
+        return;
+    }
+    CreateDirectoryA("game:\\data", NULL);
+    if ((f = fopen(PLUGIN_MARK, "w")) != NULL) { fputs(tries ? "2\n" : "1\n", f); fclose(f); }
+    {
+        // A title may not load a system DLL itself (XexLoadImage: C0000022): DashLaunch does it for us - its
+        // StartSysModule (launch.xex ordinal 2), given the plugin's path as the kernel names it (LAUNCH's own folder,
+        // from the loader's record of default.xex).
+        struct KWStr { USHORT length, maxLength; PWSTR buffer; };
+        struct Ldr { LIST_ENTRY a, b, c; PVOID ntHeaders, imageBase; DWORD sizeOfImage; KWStr fullName; };
+        typedef DWORD(__stdcall * StartSysModuleFn)(const char *path);
+        HANDLE dl = NULL, me = NULL;
+        PVOID at = NULL;
+        char path[300] = "";
+        st = -1;
+        if (XexGetModuleHandle("default.xex", &me) >= 0 && me)
+        {
+            const Ldr *e = (const Ldr *)me;
+            int n = e->fullName.buffer ? e->fullName.length / 2 : 0, i, cut = -1;
+            if (n > 4 && n < 260)
+            {
+                for (i = 0; i < n; i++) { path[i] = (char)e->fullName.buffer[i]; if (path[i] == '\\') cut = i; }
+                path[cut >= 0 ? cut : 0] = 0;
+                strcat(path, "\\laika_plugin.xex");
+            }
+        }
+        if (path[0] && XexGetModuleHandle("launch.xex", &dl) >= 0 && dl && XexGetProcedureAddress(dl, 2, &at) >= 0 && at)
+        {
+            st = (LONG)((StartSysModuleFn)at)(path);
+            H64_INFO("[plugin] DashLaunch StartSysModule(%s): %08lX", path, (DWORD)st);
+        }
+        else H64_INFO("[plugin] no DashLaunch (path '%s')", path);
+    }
+    if (st < 0)
+    {
+        st = XexLoadImage(PLUGIN_FILE, 8, 0, &h);   // 8: a DLL
+        H64_INFO("[plugin] load: %08lX", (DWORD)st);
+    }
+    if (st < 0) DeleteFileA(PLUGIN_MARK);
+    else s_pluginAt = GetTickCount();
+}
+
+// LAUNCH leaving for a game before that minute: the guard's mark taken away too (the console did not fall over).
+static void plugin_leaving(void)
+{
+    if (!s_pluginAt) return;
+    s_pluginAt = 0;
+    DeleteFileA(PLUGIN_MARK);
+}
+
+// A minute after loading it with the console still up: the guard's mark taken away.
+static void plugin_settled(void)
+{
+    if (!s_pluginAt || GetTickCount() - s_pluginAt < 60000) return;
+    s_pluginAt = 0;
+    DeleteFileA(PLUGIN_MARK);
+    H64_INFO("[plugin] settled");
+}
+
 // XEX_PRIVILEGE_INSECURE_SOCKETS gets no connection outside Xbox Live. Aurora's Nova plugin answers "yes" to that
 // privilege for every title, so the apps only worked after opening Aurora. We do the same in the kernel's
 // XexCheckExecutablePrivilege (ordinal 404): its first instruction branches to a stub in the zero padding after the
@@ -568,6 +673,28 @@ void DrawAvatar(float cx, float cy, float r, const char *name)
 // The prompts three quarters the size, discreet (LAIKA 64's main menu: UiScreenFooterSmall), and a note on the right.
 void DrawFooter(const char *hints, const char *right)
 {
+    char kept[512];
+    if (g_settings.viewLock && strstr(hints, "BACK:"))
+    {
+        // the views locked (START > Interfaz): BACK changes nothing - its prompt left out (taken from the translated
+        // prompts, so every language's stays whole)
+        const char *t = L(hints), *p = t;
+        int o = 0;
+        while (*p && o < (int)sizeof(kept) - 1)
+        {
+            const char *e = strchr(p, '|');
+            const int n = e ? (int)(e - p) : (int)strlen(p);
+            if (strncmp(p, "BACK:", 5) && o + n + 1 < (int)sizeof(kept))
+            {
+                if (o) kept[o++] = '|';
+                memcpy(kept + o, p, n);
+                o += n;
+            }
+            p += n + (e ? 1 : 0);
+        }
+        kept[o] = 0;
+        hints = kept;
+    }
     UiRect(48, 648, UI_WIDTH - 96, 1, COL_LINE);
     UiSetScale(48, 674, 0.75f);
     UiFooter(48, 674, hints);
@@ -793,6 +920,47 @@ static void art_arrived(IDirect3DDevice9 *dev, const TexResult *r)
     s_art.h = r->h;
 }
 
+// Canales' "Seguir jugando" cards (proto_seguir A): each game's fan art, small (TEX_THUMB), kept for the last ten asked;
+// the least used one let go when another is wanted.
+#define THUMB_MAX 10
+enum { TH_EMPTY = 0, TH_ASKED, TH_HAVE, TH_NONE };
+static struct { DWORD titleId; int state, w, h; IDirect3DTexture9 *tex; float at; DWORD used; } s_thumb[THUMB_MAX];
+static int thumb_find(DWORD titleId)
+{
+    int k, pick = -1;
+    char file[128];
+    for (k = 0; k < THUMB_MAX; k++)
+        if (s_thumb[k].state != TH_EMPTY && s_thumb[k].titleId == titleId) { s_thumb[k].used = GetTickCount(); return k; }
+    for (k = 0; k < THUMB_MAX; k++)
+        if (s_thumb[k].state == TH_EMPTY) { pick = k; break; }
+    if (pick < 0)
+        for (k = 0; k < THUMB_MAX; k++)
+            if (s_thumb[k].state != TH_ASKED && (pick < 0 || s_thumb[k].used < s_thumb[pick].used)) pick = k;
+    if (pick < 0) return -1;
+    if (s_thumb[pick].tex && LLDevice()) UiImageRelease(LLDevice(), s_thumb[pick].tex);
+    memset(&s_thumb[pick], 0, sizeof(s_thumb[pick]));
+    s_thumb[pick].titleId = titleId;
+    s_thumb[pick].used = GetTickCount();
+    BackgroundFile(titleId, file, sizeof(file));
+    if (GetFileAttributesA(file) == 0xFFFFFFFF) s_thumb[pick].state = TH_NONE;
+    else { s_thumb[pick].state = TH_ASKED; TexRequest(titleId, TEX_THUMB, 0, 0); }
+    return pick;
+}
+static void thumb_arrived(IDirect3DDevice9 *dev, const TexResult *r)
+{
+    int k;
+    for (k = 0; k < THUMB_MAX; k++)
+        if (s_thumb[k].state == TH_ASKED && s_thumb[k].titleId == r->titleId)
+        {
+            s_thumb[k].tex = TexCreate(dev, r);
+            s_thumb[k].state = s_thumb[k].tex ? TH_HAVE : TH_NONE;
+            s_thumb[k].w = r->w;
+            s_thumb[k].h = r->h;
+            s_thumb[k].at = UiTime();
+            return;
+        }
+}
+
 // The loader's pictures made into textures: at most three a frame (LAIKA 64's rule: a page of them made at once was
 // a visible hitch); the rest come next frames.
 static void textures_take(IDirect3DDevice9 *dev)
@@ -803,6 +971,7 @@ static void textures_take(IDirect3DDevice9 *dev)
     {
         if (r.kind == TEX_COVER) cover_arrived(dev, &r);
         else if (r.kind == TEX_CINEMA) cine_arrived(dev, &r);
+        else if (r.kind == TEX_THUMB) thumb_arrived(dev, &r);
         else if (r.kind == TEX_FANART || (r.kind == TEX_GRADIENT && r.index == 1)) art_arrived(dev, &r);   // (index 1: Mosaico's card)
         else bg_arrived(dev, &r);
         TexResultFree(&r);
@@ -905,6 +1074,9 @@ static Game *find_game(const char *path)
     return NULL;
 }
 
+int GamesCount(void) { return (int)s_games.size(); }
+const Game *GameAt(int i) { return &s_games[i]; }
+
 void GameEdited(Game *g, int what)
 {
     if (what & EDIT_SECTION)
@@ -991,17 +1163,56 @@ static void draw_background(int gameBg)
 
 static OnlineState s_band;   // LAIKA Online's answer as last read (the header's pill, the menus)
 // A temperature in the header's line ("CPU 52°", its colour by the warning) ending at rx; its left end back.
-static float header_temp(float rx, const char *label, float v, float cy)
+// A temperature in the header: LAIKA 64's picture of the part (UI_PERF_ICON_CPU / GPU / RAM) and its degrees, in white.
+static float header_temp(float rx, int icon, float v, float cy)
 {
     char num[16];
-    const D3DCOLOR col = v >= g_settings.tempWarn ? D3DCOLOR_ARGB(255, 240, 90, 80) : v >= g_settings.tempWarn - 8 ? D3DCOLOR_ARGB(255, 245, 190, 70) :
-                         D3DCOLOR_ARGB(255, 120, 205, 130);
+    const D3DCOLOR col = D3DCOLOR_ARGB(255, 225, 230, 240);
     _snprintf(num, sizeof(num) - 1, "%d", (int)((g_settings.tempUnit ? v * 9 / 5 + 32 : v) + 0.5f));
     num[sizeof(num) - 1] = 0;
     UiRoundRing(rx - 5, cy - 6, 5, 5, 2.5f, 1.2f, col);   // (the degree sign drawn: the font has none)
     rx -= 8;
-    rx -= UiText(UI_BOLD, 11, rx, cy, col, num, UI_RIGHT) + 3;
-    return rx - UiText(UI_BOLD, 11, rx, cy, col, label, UI_RIGHT);
+    rx -= UiText(UI_BOLD, 12, rx, cy, col, num, UI_RIGHT) + 4;
+    UiPerfIcon(icon, rx - 14, cy, 14, col);
+    return rx - 14;
+}
+
+// The connection, as LAIKA 64 draws it: a network plug (cable), the Wi-Fi sign, the plug crossed in red (none).
+static void net_icon(float cx, float cy, float s)
+{
+    const DWORD link = XNetGetEthernetLinkStatus();
+    const D3DCOLOR c = D3DCOLOR_ARGB(255, 225, 230, 240);
+    if (!(link & XNET_ETHERNET_LINK_ACTIVE))
+    {
+        const D3DCOLOR red = D3DCOLOR_ARGB(255, 255, 110, 110);
+        const float x = cx - s * 0.36f, y = cy - s * 0.5f;
+        UiRoundRect(x, y + s * 0.2f, s * 0.72f, s * 0.55f, s * 0.1f, red, red);
+        UiRect(x + s * 0.18f, y, s * 0.36f, s * 0.2f, red);
+        UiRect(x + s * 0.3f, y + s * 0.75f, s * 0.12f, s * 0.25f, red);
+        UiLine(cx - s * 0.6f, cy + s * 0.55f, cx + s * 0.6f, cy - s * 0.55f, 2.0f, red);
+    }
+    else if (link & XNET_ETHERNET_LINK_WIRELESS)
+    {
+        const float by = cy + s * 0.45f;
+        int k, j;
+        for (k = 1; k <= 3; k++)
+        {
+            const float rr = s * 0.75f * k / 3.0f;
+            for (j = 0; j < 6; j++)
+            {
+                const float a0 = 3.14159f * (1.25f + 0.5f * j / 6.0f), a1 = 3.14159f * (1.25f + 0.5f * (j + 1) / 6.0f);
+                UiLine(cx + rr * cosf(a0), by + rr * sinf(a0), cx + rr * cosf(a1), by + rr * sinf(a1), 2.0f, c);
+            }
+        }
+        UiCircle(cx, by - 1, 2.0f, c);
+    }
+    else
+    {
+        const float x = cx - s * 0.36f, y = cy - s * 0.5f;
+        UiRoundRect(x, y + s * 0.2f, s * 0.72f, s * 0.55f, s * 0.1f, c, c);
+        UiRect(x + s * 0.18f, y, s * 0.36f, s * 0.2f, c);
+        UiRect(x + s * 0.3f, y + s * 0.75f, s * 0.12f, s * 0.25f, c);
+    }
 }
 
 // The top of every screen (design E): on the left where you are (or the LAIKA LAUNCH name); the time in the middle
@@ -1093,7 +1304,7 @@ static void draw_header(const char *title, int withLogo, int withOnline)
     UiCircle(UI_WIDTH - 48 - 8, 64, 6, COL_BG);
     UiCircle(UI_WIDTH - 48 - 8, 64, 4.5f, COL_GREEN);
     UiTextFit(UI_BOLD, 17, 300, tag, fit, sizeof(fit));
-    UiTextShadowed(UI_BOLD, 17, UI_WIDTH - 48 - 62, 32, COL_TEXT, fit, UI_RIGHT);
+    net_icon(UI_WIDTH - 48 - 62 - UiTextShadowed(UI_BOLD, 17, UI_WIDTH - 48 - 62, 32, COL_TEXT, fit, UI_RIGHT) - 16, 32, 16);   // (cable or Wi-Fi)
     rx = UI_WIDTH - 48 - 62;
     if (g_settings.onlineBand && (OnlineGet(&s_band), s_band.ok))
     {
@@ -1110,9 +1321,9 @@ static void draw_header(const char *title, int withLogo, int withOnline)
         float cpu = 0, gpu = 0, mem = 0;
         if (UiTemperatures(1, &cpu, &gpu, &mem))
         {
-            if (g_settings.temps == TEMPS_ALL) rx = header_temp(rx, "RAM ", mem, 74) - 10;
-            rx = header_temp(rx, "GPU ", gpu, 74) - 10;
-            header_temp(rx, "CPU ", cpu, 74);
+            if (g_settings.temps == TEMPS_ALL) rx = header_temp(rx, UI_PERF_ICON_RAM, mem, 74) - 12;
+            rx = header_temp(rx, UI_PERF_ICON_GPU, gpu, 74) - 12;
+            header_temp(rx, UI_PERF_ICON_CPU, cpu, 74);
         }
     }
     if (s_headerMinimal) return;   // (the Clock home shows the time and the rest big)
@@ -1151,6 +1362,15 @@ static void hidden_mark(const Game &g, float x, float y, float w, float h);
 
 // A cover (or, without one, a card with the game's name) at (x, y, w, h), `shade` 0 (lit) to 1 (dark).
 static int s_coverPlain;   // the next draw_cover without its shadow (the carousel's far covers)
+// A title's cover by its ID, from the library's cache (asked when missing): 1 when drawn (Social's Xbox 360 ranking).
+int CoverDrawById(DWORD titleId, float x, float y, float w, float h, float r)
+{
+    CoverTex *c = cover_find(titleId);
+    if (!c || !c->tex) return 0;
+    UiImage(c->tex, x, y, w, h, r, D3DCOLOR_ARGB(255, 255, 255, 255));
+    return 1;
+}
+
 static void draw_cover(const Game &g, float x, float y, float w, float h, float shade, int reflect)
 {
     CoverTex *c = cover_find(g.titleId);
@@ -3267,6 +3487,17 @@ static void notices_update(void)
     static OnlineState now;
     static DWORD lastAt;
     int i, k;
+    {
+        // Social's: a message, a friendship asked (whatever the LAIKA Online notices are set to: they are for this player)
+        Notice n;
+        memset(&n, 0, sizeof(n));
+        while (SocialNews(n.who, sizeof(n.who), n.title, sizeof(n.title), n.sub, sizeof(n.sub), &n.avatar))
+        {
+            if (s_notices.size() < 8) s_notices.push_back(n);
+            if (!s_noticeAt) { s_noticeAt = GetTickCount(); notice_sound(); }
+            memset(&n, 0, sizeof(n));
+        }
+    }
     OnlineGet(&now);
     if (!now.ok || now.at == lastAt) return;
     lastAt = now.at;
@@ -3372,6 +3603,28 @@ static void draw_notice(void)
         UiRoundRect(jx, y + 9, 34, 22, 11, D3DCOLOR_ARGB((int)(230 * in), 40, 60, 110), D3DCOLOR_ARGB((int)(230 * in), 40, 60, 110));
         UiText(UI_BOLD, 10, jx + 17, y + 20, UiAlpha(COL_TEXT, in), "RS", UI_CENTER);
     }
+}
+
+// The system's notes (Toast) as LAIKA Online's notices: the same pill at the top right, an "i" in the accent in the
+// avatar's place; under the notice when one shows.
+static void draw_toast(float age, float life)
+{
+    const float in = age < 0.25f ? age / 0.25f : age > life - 0.4f ? (life - age) / 0.4f : 1.0f;
+    const float h = 40, y = (notice_current() ? 70 + h + 8 : 70) - (1.0f - in) * 10;
+    char text[128];
+    float tw, w, x;
+    if (in <= 0) return;
+    UiTextFit(UI_BOLD, 13, 560, s_toast, text, sizeof(text));
+    tw = UiTextWidth(UI_BOLD, 13, text);
+    w = 14 + 28 + 10 + tw + 16;
+    x = UI_WIDTH - 48 - w;
+    UiShadow(x, y, w, h, 20, 14, D3DCOLOR_ARGB((int)(120 * in), 0, 0, 0));
+    UiRoundRect(x, y, w, h, 20, D3DCOLOR_ARGB((int)(235 * in), 22, 24, 34), D3DCOLOR_ARGB((int)(235 * in), 22, 24, 34));
+    UiCircle(x + 28, y + 20, 13, UiAlpha(AccentColor(255), in));
+    UiSetScale(x + 28, y + 20, 0.8f);
+    LLIcon(UI_ICON_INFO, x + 28, y + 20, UiAlpha(COL_TEXT, in));
+    UiSetScale(0, 0, 1.0f);
+    UiText(UI_BOLD, 13, x + 52, y + 20, UiAlpha(COL_TEXT, in), text, UI_LEFT);
 }
 
 // ---- START menu: squares as the Xbox 360's, icons in LAIKA 64's colours (Ajustes > Interfaz > Estilo del menú START) ----
@@ -4011,26 +4264,25 @@ static void music_bars(void)
 // ---- START: configuraciones rápidas (the approved design B): the time and the console at a glance; four switches as
 // tiles; three bars; four choices; the actions in two rows (Ajustes and Archivos among them) ----
 enum { QUICK_SETTINGS = 0, QUICK_RELAUNCH, QUICK_REBOOT, QUICK_POWEROFF, QUICK_DASH, QUICK_COUNT };
-enum { QK_MUSIC = 0, QK_FTP, QK_DND, QK_UI, QK_FANS, QK_FILES, QK_SETTINGS, QK_POWERMENU, QK_COUNT };
+enum { QK_MUSIC = 0, QK_DND, QK_UI, QK_FILES, QK_SETTINGS, QK_POWERMENU, QK_COUNT };   // (the FTP: a line at the foot)
 #define QK_ACTIONS QK_FILES   // the rows after the line: they open something
 // "Apagar o reiniciar…": its short list
 enum { QP_OFF = 0, QP_REBOOT, QP_RELAUNCH, QP_COUNT };
 static int s_quickOpen, s_quickSel, s_quickPower, s_quickPowerSel;
 static float s_quickAt;
-static const char *const s_quickNames[QK_COUNT] = { "M\xC3\xBAsica", "FTP", "No molestar", "Interfaz", "Ventiladores", "Archivos", "Ajustes",
-                                                    "Apagar o reiniciar" UI_CH_ELLIPSIS };
-static const unsigned char s_quickIcons[QK_COUNT] = { UI_ICON_MUSIC, UI_ICON_GLOBE, UI_ICON_CHAT, UI_ICON_LAYOUT, UI_ICON_SPEAKERS, UI_ICON_SAVE,
-                                                      UI_ICON_GEAR, UI_ICON_POWER };
+static const char *const s_quickNames[QK_COUNT] = { "M\xC3\xBAsica", "No molestar", "Interfaz", "Archivos", "Ajustes", "Apagar o reiniciar" UI_CH_ELLIPSIS };
+static const unsigned char s_quickIcons[QK_COUNT] = { UI_ICON_MUSIC, UI_ICON_CHAT, UI_ICON_LAYOUT, UI_ICON_SAVE, UI_ICON_GEAR, UI_ICON_POWER };
 
 // "Interfaz" (the approved design B1: in the panel's place, B back): the background, the games' background, and the
 // home's sections to show (one always stays). The settings are Ajustes' own (SettingsRow*).
-enum { QU_FX = 0, QU_WALL, QU_SPEED, QU_GAMEBG, QU_NOART, QU_DIM, QU_START, QU_HIDE0, QU_COUNT = QU_HIDE0 + 8 };   // (8: DOCK_COUNT)
+enum { QU_FX = 0, QU_WALL, QU_SPEED, QU_GAMEBG, QU_NOART, QU_DIM, QU_START, QU_LOCK, QU_HINTS, QU_HIDE0, QU_COUNT = QU_HIDE0 + 8 };   // (8: DOCK_COUNT)
 static int s_quickUi, s_quickUiSel;
 static float s_quickUiScroll;
 static const char *const s_quickUiNames[QU_HIDE0] = { "Fondo animado", "Fondo de pantalla", "Velocidad del fondo", "Fondo de cada juego",
-                                                      "Si no tiene fanart", "Oscurecer el fondo", "Abrir al arrancar" };
+                                                      "Si no tiene fanart", "Oscurecer el fondo", "Abrir al arrancar", "Bloquear vistas",
+                                                      "Botones en el inicio" };
 static const unsigned char s_quickUiIcons[QU_HIDE0] = { UI_ICON_GRAPHICS, UI_ICON_SCREEN, UI_ICON_SLIDERS, UI_ICON_TEXTURE, UI_ICON_PALETTE,
-                                                        UI_ICON_EYE, UI_ICON_PLAY };
+                                                        UI_ICON_EYE, UI_ICON_PLAY, UI_ICON_LAYOUT, UI_ICON_CONTROLS };
 // "Abrir al arrancar": the home, or a library tab (Settings.startTab: TAB_* - TAB_360 .. TAB_EMU are 1 .. 5)
 static const char *const s_startNames[6] = { "Inicio", "Xbox 360", "Arcade", "Xbox Cl\xC3\xA1sico", "V\xC3\xAD" "deo y apps", "Emuladores" };
 static int tab_shown(int tab);
@@ -4089,9 +4341,6 @@ static void hidden_ask(void)
 
 static int quick_dnd(void) { return !g_settings.noticeRooms && !g_settings.noticeGames && !g_settings.noticePlayers; }
 
-// The fans' choice: the console's own control, or one of the four speeds.
-static int quick_fans(void) { return g_settings.fanMode ? 1 + (g_settings.fanProfile < 4 ? g_settings.fanProfile : 1) : 0; }
-
 // <- / -> on a row (also A on a choice: the next one).
 static void quick_change(int dir)
 {
@@ -4099,23 +4348,10 @@ static void quick_change(int dir)
     switch (s_quickSel)
     {
     case QK_MUSIC: if (xb_audio_music_skip(dir) != 0) Toast("No hay m\xC3\xBAsica sonando"); return;
-    case QK_FTP: SettingsRowChange(ROW_FTP, 1); return;
     case QK_DND:
     {
         const int on = quick_dnd();
         s->noticeRooms = s->noticeGames = s->noticePlayers = on;
-        return;
-    }
-    case QK_FANS:
-    {
-        const int to = (quick_fans() + dir + 5) % 5;
-        if (!to) { s->fanMode = 0; fan_apply(); }
-        else
-        {
-            s->fanProfile = (to - 2 + 4) % 4;   // FanRowChange steps it on to to - 1
-            FanRowChange(FAN_PROFILE, 1);
-        }
-        SettingsApply(s);
         return;
     }
     }
@@ -4172,6 +4408,8 @@ static void quick_ui_change(int dir)
         SettingsApply(&g_settings);
         return;
     }
+    case QU_LOCK: g_settings.viewLock = !g_settings.viewLock; SettingsApply(&g_settings); return;
+    case QU_HINTS: g_settings.homeHints = !g_settings.homeHints; SettingsApply(&g_settings); return;
     }
     if (r >= QU_HIDE0 && r < QU_COUNT)
     {
@@ -4364,6 +4602,8 @@ static void quick_ui_draw(float x, float y, float w)
         if (i == QU_GAMEBG) sub = "Detr\xC3\xA1s del juego elegido";
         if (i == QU_NOART) sub = "Degradado de su portada o nada";
         if (i == QU_START) sub = "El inicio o la lista de una secci\xC3\xB3n";
+        if (i == QU_LOCK) sub = "BACK ya no cambia el inicio ni las portadas";
+        if (i == QU_HINTS) sub = "La barra de botones de abajo en todas las vistas del inicio";
         if (sub)
         {
             UiText(sel ? UI_BOLD : UI_REGULAR, 17, X + 46, cy - 8, sel ? COL_TEXT : COL_DIM, name, UI_LEFT);
@@ -4371,6 +4611,8 @@ static void quick_ui_draw(float x, float y, float w)
         }
         else UiText(sel ? UI_BOLD : UI_REGULAR, 17, X + 46, cy, sel ? COL_TEXT : COL_DIM, name, UI_LEFT);
         if (i >= QU_HIDE0) { quick_switch(r, cy, dock_shown(i - QU_HIDE0), sel); continue; }
+        if (i == QU_LOCK) { quick_switch(r, cy, g_settings.viewLock, sel); continue; }
+        if (i == QU_HINTS) { quick_switch(r, cy, g_settings.homeHints, sel); continue; }
         if ((i == QU_SPEED || i == QU_DIM) && SettingsRowBar(i == QU_SPEED ? ROW_FXSPEED : ROW_BGDIM, &level))
         {
             const float bx = r - 118, bw = 64;
@@ -4404,15 +4646,16 @@ static void quick_ui_draw(float x, float y, float w)
     }
     UiClip(0, 0, 0, 0);
     if (s_quickUiSel >= QU_HIDE0) DrawFooter("A:Mostrar u ocultar|B:Volver", NULL);
+    else if (s_quickUiSel == QU_LOCK || s_quickUiSel == QU_HINTS) DrawFooter("A:Activar o desactivar|B:Volver", NULL);
     else DrawFooter("DPAD:Cambiar|B:Volver", NULL);
 }
 
 static void quick_draw(void)
 {
     const float in = (UiTime() - s_quickAt) / 0.18f > 1 ? 1.0f : (UiTime() - s_quickAt) / 0.18f;
-    const float rowH = 46, cardH = 56, w = 380, x = UI_WIDTH - 30 - w + (1 - in) * 40, y = 60;
-    const float h = 64 + cardH + 8 + (QK_ACTIONS - 1) * rowH + 12 + (QK_COUNT - QK_ACTIONS) * rowH + 14, X = x + 10, Wd = w - 20;
-    const D3DCOLOR dim = D3DCOLOR_ARGB(255, 112, 116, 132);
+    const float rowH = 46, cardH = 44, ftpH = 40, w = 380, x = UI_WIDTH - 30 - w + (1 - in) * 40, y = 60;
+    const float h = 64 + cardH + 8 + (QK_ACTIONS - 1) * rowH + 12 + (QK_COUNT - QK_ACTIONS) * rowH + ftpH + 8, X = x + 10, Wd = w - 20;
+    const D3DCOLOR dim = D3DCOLOR_ARGB(255, 112, 116, 132), white = D3DCOLOR_ARGB(255, 225, 230, 240);
     char t[128], fit[128], v[128];
     int i, sw;
     float yy;
@@ -4424,6 +4667,7 @@ static void quick_draw(void)
     if (s_quickUi) { quick_ui_draw(x, y, w); shift_pop(); return; }
     UiPanel(x, y, w, h, 20);
     {
+        // the time; the CPU, GPU and RAM with LAIKA 64's pictures of them, in white
         SYSTEMTIME st;
         float cpu = 0, gpu = 0, mem = 0;
         GetLocalTime(&st);
@@ -4432,37 +4676,45 @@ static void quick_draw(void)
         UiText(UI_BOLD, 26, x + 24, y + 32, COL_TEXT, t, UI_LEFT);
         if (UiTemperatures(1, &cpu, &gpu, &mem) && cpu > 0)
         {
-            _snprintf(t, sizeof(t) - 1, "CPU %d %s  " UI_CH_MIDDOT "  GPU %d %s", (int)((g_settings.tempUnit ? cpu * 9 / 5 + 32 : cpu) + 0.5f),
-                      g_settings.tempUnit ? "F" : "C", (int)((g_settings.tempUnit ? gpu * 9 / 5 + 32 : gpu) + 0.5f), g_settings.tempUnit ? "F" : "C");
-            t[sizeof(t) - 1] = 0;
-            UiText(UI_REGULAR, 13, x + w - 24, y + 32, COL_DIM, t, UI_RIGHT);
+            static const int icons[3] = { UI_PERF_ICON_RAM, UI_PERF_ICON_GPU, UI_PERF_ICON_CPU };
+            const float vals[3] = { mem, gpu, cpu };
+            float rx = x + w - 24;
+            int k;
+            for (k = 0; k < 3; k++)
+            {
+                _snprintf(t, sizeof(t) - 1, "%d", (int)((g_settings.tempUnit ? vals[k] * 9 / 5 + 32 : vals[k]) + 0.5f));
+                t[sizeof(t) - 1] = 0;
+                UiRoundRing(rx - 5, y + 25, 5, 5, 2.5f, 1.3f, white);   // (the degree sign drawn)
+                rx -= 8 + UiText(UI_BOLD, 15, rx - 8, y + 32, white, t, UI_RIGHT) + 6;
+                UiPerfIcon(icons[k], rx - 18, y + 32, 18, white);
+                rx -= 18 + 14;
+            }
         }
         UiRect(x + 18, y + 58, w - 36, 1, D3DCOLOR_ARGB(26, 255, 255, 255));
     }
-    // the music in one row (the design P1): the track and its order, the volume a thin line under them, the switch
+    // the music, discreet: one slim line - its note, the track small and its order, the volume a hair under them
     {
-        const float cx = x + 10, cy0 = y + 64, cw = w - 20, bx = cx + 46, bw = cw - 46 - 110;
+        const float cx = x + 10, cy0 = y + 64, cw = w - 20, bx = cx + 46, bw = cw - 46 - 90;
         const int sel = s_quickSel == QK_MUSIC && !s_quickPower, on = g_settings.musicMode != XB_MUSIC_OFF;
         float nw;
         if (sel) { qk_glow(cx, cy0 + 2, cw, cardH - 4, 12, qk_pulse()); UiRoundRect(cx, cy0 + 2, cw, cardH - 4, 12, qk_lo(60), qk_lo(38)); UiRoundRing(cx, cy0 + 2, cw, cardH - 4, 12, 2.0f, qk_hi(255 * qk_pulse())); }
+        UiSetScale(cx + 22, cy0 + 22, 0.8f);
         LLIcon(UI_ICON_MUSIC, cx + 22, cy0 + 22, LLIconColour(UI_ICON_MUSIC, sel ? COL_TEXT : COL_DIM));
-        UiTextFit(UI_BOLD, 16, 170, on && xb_audio_music_now()[0] ? xb_audio_music_now() : on ? L("M\xC3\xBAsica") : L("M\xC3\xBAsica apagada"), fit, sizeof(fit));
-        nw = UiText(UI_BOLD, 16, cx + 46, cy0 + 18, sel ? COL_TEXT : COL_DIM, fit, UI_LEFT);
+        UiSetScale(0, 0, 1);
+        UiTextFit(UI_REGULAR, 14, 160, on && xb_audio_music_now()[0] ? xb_audio_music_now() : on ? L("M\xC3\xBAsica") : L("M\xC3\xBAsica apagada"), fit, sizeof(fit));
+        nw = UiText(UI_REGULAR, 14, cx + 46, cy0 + 16, sel ? COL_TEXT : COL_DIM, fit, UI_LEFT);
         if (on)
         {
             SettingsRowValue(ROW_MUSICORDER, v, sizeof(v), &sw);
-            UiText(UI_REGULAR, 12, cx + 56 + nw, cy0 + 19, sel ? D3DCOLOR_ARGB(220, 255, 255, 255) : dim, v, UI_LEFT);
+            UiText(UI_REGULAR, 12, cx + 54 + nw, cy0 + 17, sel ? D3DCOLOR_ARGB(220, 255, 255, 255) : dim, v, UI_LEFT);
         }
-        UiRect(bx, cy0 + 37, bw, 3, D3DCOLOR_ARGB(50, 255, 255, 255));
-        UiRect(bx, cy0 + 37, bw * g_settings.musicVolume / 100.0f, 3, sel ? D3DCOLOR_ARGB(230, 255, 255, 255) : qk_hi(255));
-        _snprintf(t, sizeof(t) - 1, "%d", g_settings.musicVolume);
-        t[sizeof(t) - 1] = 0;
-        UiText(UI_REGULAR, 12, bx + bw + 10, cy0 + 38, sel ? D3DCOLOR_ARGB(230, 255, 255, 255) : dim, t, UI_LEFT);
-        quick_switch(cx + cw - 14, cy0 + 28, on, sel);
+        UiRect(bx, cy0 + 31, bw, 2, D3DCOLOR_ARGB(45, 255, 255, 255));
+        UiRect(bx, cy0 + 31, bw * g_settings.musicVolume / 100.0f, 2, sel ? D3DCOLOR_ARGB(230, 255, 255, 255) : qk_hi(200));
+        quick_switch(cx + cw - 14, cy0 + 22, on, sel);
     }
     // the short list, then the actions after a line
     yy = y + 64 + cardH + 8;
-    for (i = QK_FTP; i < QK_COUNT; i++)
+    for (i = QK_DND; i < QK_COUNT; i++)
     {
         const int sel = i == s_quickSel && !s_quickPower;
         const float cy = (i == QK_ACTIONS ? yy + 12 : yy) + rowH * 0.5f, r = X + Wd - 14;
@@ -4471,10 +4723,10 @@ static void quick_draw(void)
         if (i == QK_ACTIONS) { UiRect(X + 10, yy + 5, Wd - 20, 1, D3DCOLOR_ARGB(26, 255, 255, 255)); yy += 12; }
         if (sel) { qk_glow(X, yy + 3, Wd, rowH - 6, 12, qk_pulse()); UiRoundRect(X, yy + 3, Wd, rowH - 6, 12, qk_lo(60), qk_lo(38)); UiRoundRing(X, yy + 3, Wd, rowH - 6, 12, 2.0f, qk_hi(255 * qk_pulse())); }
         LLIcon(s_quickIcons[i], X + 22, cy, i == QK_POWERMENU ? D3DCOLOR_ARGB(255, 240, 110, 110) : LLIconColour(s_quickIcons[i], sel ? COL_TEXT : COL_DIM));
-        if (i == QK_FTP && g_settings.ftpOn && FtpAddress()[0]) sub = FtpAddress();
+        if (i == QK_DND) sub = L("Sin avisos ni consultas de LAIKA Online");
         if (i == QK_UI)
         {
-            // what the background is now, and its blur
+            // what the background is now
             char b1[64];
             if (g_settings.wallOn && UiWallpaperCount()) _snprintf(b1, sizeof(b1) - 1, "%s", g_settings.wallFile);
             else SettingsRowValue(ROW_FX, b1, sizeof(b1), &sw);
@@ -4488,28 +4740,29 @@ static void quick_draw(void)
         if (sub)
         {
             UiText(sel ? UI_BOLD : UI_REGULAR, 17, X + 46, cy - 8, sel ? COL_TEXT : COL_DIM, s_quickNames[i], UI_LEFT);
-            UiText(UI_REGULAR, 12, X + 46, cy + 11, dim, sub, UI_LEFT);
+            UiText(UI_REGULAR, 12, X + 46, cy + 11, sel ? D3DCOLOR_ARGB(220, 255, 255, 255) : dim, sub, UI_LEFT);
         }
         else UiText(sel ? UI_BOLD : UI_REGULAR, 17, X + 46, cy, sel ? COL_TEXT : COL_DIM, s_quickNames[i], UI_LEFT);
-        if (i == QK_FTP) quick_switch(r, cy, g_settings.ftpOn, sel);
-        else if (i == QK_DND) quick_switch(r, cy, quick_dnd(), sel);
-        else if (i == QK_FANS)
-        {
-            // the value, small, between its arrows
-            float vw;
-            {
-                static const char *const profiles[4] = { "Silencioso", "Normal", "Juego", "M\xC3\xA1ximo" };
-                const int f = quick_fans();
-                _snprintf(v, sizeof(v) - 1, "%s", f ? L(profiles[f - 1]) : L("Autom\xC3\xA1tico"));
-            }
-            v[sizeof(v) - 1] = 0;
-            UiTextFit(UI_REGULAR, 14, 150, v, fit, sizeof(fit));
-            qk_tri(r - 4, cy, 8, 1, sel ? COL_TEXT : dim);
-            vw = UiText(UI_REGULAR, 14, r - 18, cy, sel ? COL_TEXT : COL_DIM, fit, UI_RIGHT);
-            qk_tri(r - 30 - vw, cy, 8, 0, sel ? COL_TEXT : dim);
-        }
+        if (i == QK_DND) quick_switch(r, cy, quick_dnd(), sel);
         else qk_tri(r - 4, cy, 9, 1, sel ? COL_TEXT : dim);
         yy += rowH;
+    }
+    {
+        // the FTP: only a line at the foot (on in Ajustes > Consola > FTP)
+        const float fy = yy + 4 + ftpH * 0.5f;
+        UiRect(X + 8, yy + 4, Wd - 16, 1, D3DCOLOR_ARGB(26, 255, 255, 255));
+        if (g_settings.ftpOn && FtpAddress()[0])
+        {
+            UiCircle(X + 18, fy, 4, COL_GREEN);
+            UiText(UI_BOLD, 12, X + 30, fy, D3DCOLOR_ARGB(255, 170, 230, 190), L("FTP activo"), UI_LEFT);
+            UiTextFit(UI_REGULAR, 12, Wd - 140, FtpAddress(), fit, sizeof(fit));
+            UiText(UI_REGULAR, 12, X + Wd - 12, fy, COL_DIM, fit, UI_RIGHT);
+        }
+        else
+        {
+            UiCircle(X + 18, fy, 4, dim);
+            UiText(UI_REGULAR, 12, X + 30, fy, dim, L("FTP apagado"), UI_LEFT);
+        }
     }
     if (s_quickPower)
     {
@@ -4535,7 +4788,7 @@ static void quick_draw(void)
 
 // ---- The home (approved design D): the last game's art behind, a greeting, the weather, "Seguir jugando", a dock ----
 enum { DOCK_360 = 0, DOCK_ARCADE, DOCK_XBOX, DOCK_APPS, DOCK_EMU, DOCK_WEATHER, DOCK_MEDIA, DOCK_CHAT, DOCK_COUNT };
-static const char *const s_dockNames[DOCK_COUNT] = { "Xbox 360", "Arcade", "Xbox Cl\xC3\xA1sico", "V\xC3\xAD" "deo y apps", "Emuladores", "Clima", "LAIKA Media", "Chat general" };
+static const char *const s_dockNames[DOCK_COUNT] = { "Xbox 360", "Arcade", "Xbox Cl\xC3\xA1sico", "V\xC3\xAD" "deo y apps", "Emuladores", "Clima", "LAIKA Media", "LAIKA Online" };   // (DOCK_CHAT: the general chat merged into LAIKA Online, 2026-12)
 static const unsigned char s_dockIcons[DOCK_COUNT] = { 0, UI_ICON_CONTROLS, UI_ICON_PLAY, UI_ICON_SCREEN, UI_ICON_SYSTEM, 0, UI_ICON_PLAY, UI_ICON_CHAT };
 static const int s_dockTabs[DOCK_COUNT] = { TAB_360, TAB_ARCADE, TAB_XBOX, TAB_HOMEBREW, TAB_EMU, -1, -1, -1 };
 static int s_homeSel;
@@ -4619,37 +4872,197 @@ static int home_open_dock(int i)
     }
     if (i == DOCK_CHAT)
     {
-        ChatScreenOpen();
+        // LAIKA Online's page (its tabs: the messages, the friends, the players, the general chat, the rankings)
+        OnlineRefresh();
         s_toolBack = SCR_HOME;
-        return SCR_CHAT;
+        return SCR_ONLINE;
     }
     WeatherScreenOpen();
     s_toolBack = SCR_HOME;
     return SCR_WEATHER;
 }
 
-static const char *const s_homeStyleNames[HOME_COUNT] = { "Saludo", "Reloj", "Lista", "Canales", "Mosaico" };
+static const char *const s_homeStyleNames[HOME_COUNT] = { "Saludo", "Reloj", "Lista", "Canales", "Mosaico", "Xbox 360" };
 static const D3DCOLOR s_dockCols[DOCK_COUNT] = {
-    D3DCOLOR_ARGB(255, 34, 152, 72), D3DCOLOR_ARGB(255, 212, 52, 52), D3DCOLOR_ARGB(255, 72, 78, 98), D3DCOLOR_ARGB(255, 58, 104, 214),
+    D3DCOLOR_ARGB(255, 34, 152, 72), D3DCOLOR_ARGB(255, 212, 52, 52), D3DCOLOR_ARGB(255, 26, 30, 28), D3DCOLOR_ARGB(255, 58, 104, 214),
     D3DCOLOR_ARGB(255, 124, 74, 196), D3DCOLOR_ARGB(255, 18, 140, 170), D3DCOLOR_ARGB(255, 206, 62, 110),
     D3DCOLOR_ARGB(255, 52, 70, 140) };
 
-// A dock section's symbol, `k` times its size, white when chosen (or `white`).
+// ---- The sections' symbols, moving (the chosen one: it shows itself, then its own small loop; the others still) ----
+static int s_dockSeen = -1;     // the section the entrance was played for
+static int s_tileDock = -1;     // Mosaico: the section of the tile chosen (-1 a game's), set as it is drawn
+static int s_pivDock = -1;      // Xbox 360: the same, for its tiles
+static int dock_chosen(void);   // (below: the section chosen in the home's style)
+static float s_dockAt;          // when it was chosen
+static float dock_ease(float x) { x = x < 0 ? 0 : x > 1 ? 1 : x; return x * x * (3 - 2 * x); }
+// Seconds since the home's chosen section was chosen (the clock restarts when it changes).
+static float dock_since(void)
+{
+    const int chosen = dock_chosen();
+    if (s_dockSeen != chosen) { s_dockSeen = chosen; s_dockAt = UiTime(); }
+    return UiTime() - s_dockAt;
+}
+static float dock_back(float x)
+{
+    x = (x < 0 ? 0 : x > 1 ? 1 : x) - 1;
+    return 1 + 2.70158f * x * x * x + 1.70158f * x * x;
+}
+
+// Xbox Clasico's sphere and X (xb_classic_x.h): its frames uploaded the first time.
+static IDirect3DTexture9 *s_classicX;
+static void classic_x_draw(float cx, float cy, float size, int frame)
+{
+    static int tried;
+    const float fw = (float)CLASSIC_X_FRAME / CLASSIC_X_W, fh = (float)CLASSIC_X_FRAME / CLASSIC_X_H;
+    if (!s_classicX && !tried && LLDevice())
+    {
+        int w = 0, h = 0;
+        u8 *px = h64_png_decode(s_classicXPng, sizeof(s_classicXPng), &w, &h, CLASSIC_X_W * CLASSIC_X_H);
+        tried = 1;
+        if (px) { s_classicX = UiImageCreate(LLDevice(), px, w, h); free(px); }
+    }
+    if (!s_classicX) return;
+    UiImagePart(s_classicX, cx - size * 0.5f, cy - size * 0.5f, size, size, (frame % CLASSIC_X_COLS) * fw, (frame / CLASSIC_X_COLS) * fh,
+                (frame % CLASSIC_X_COLS + 1) * fw, (frame / CLASSIC_X_COLS + 1) * fh, D3DCOLOR_ARGB(255, 255, 255, 255));
+}
+
+// A space invader of 7 x 6 dots (two steps), Arcade's.
+static const char *const s_invader[2][6] = { { "0100010", "0011100", "0111110", "1101011", "1111111", "0101010" },
+                                             { "0100010", "1011101", "1111111", "1101011", "0111110", "1000001" } };
+
+// A dock section's symbol, `k` times its size, white when chosen (or `white`). The section chosen in the home moves:
+// it comes in (`in` 0..1, ~0.7 s) and then plays its loop (`t` seconds since); only it has its colours (the others in
+// white or grey).
 static void dock_icon(int i, float cx, float cy, float k, int sel, int white)
 {
+    const int chosen = dock_chosen(), anim = i == chosen;
+    const D3DCOLOR c = sel || white ? COL_TEXT : D3DCOLOR_ARGB(255, 175, 182, 198);
+    float t = 0, in = 1;
+    if (anim)
+    {
+        t = dock_since();
+        in = t / 0.7f > 1 ? 1 : t / 0.7f;
+        k *= 0.86f + 0.14f * dock_back(in);   // a small pop
+    }
     if (i == DOCK_WEATHER)
     {
-        // the weather now (a sun when it is not known yet)
+        // the weather now, showing itself and moving (a sun when it is not known yet)
         static WeatherCity wc[WEATHER_MAX_CITIES];
         const int ok = WeatherGet(wc) && wc[0].ok;
-        WeatherIcon(ok ? wc[0].code : 0, ok ? wc[0].isDay : 1, cx, cy, 10 * k, 1.0f);
+        WeatherIconMono(!anim);
+        WeatherIconAnim(ok ? wc[0].code : 0, ok ? wc[0].isDay : 1, cx, cy, 10 * k, 1.0f, anim ? UiTime() : -1.0f, anim ? dock_ease(in) : 1.0f);
+        WeatherIconMono(0);
         return;
     }
     if (i == DOCK_360)
     {
-        const D3DCOLOR c = sel || white ? COL_TEXT : D3DCOLOR_ARGB(255, 150, 210, 120);
-        UiRoundRing(cx - 11 * k, cy - 11 * k, 22 * k, 22 * k, 11 * k, 2.3f * k, c);
-        UiCircle(cx, cy, 3 * k, c);
+        // the ring of light: drawn round a quarter at a time, then its quarters lit in turn
+        const D3DCOLOR lit = D3DCOLOR_ARGB(255, 180, 255, 150), base = c;
+        int q, n;
+        for (q = 0; q < 4; q++)
+        {
+            const float span = 74.0f * dock_ease(in * 4 - q);
+            float xy[2 * 12];
+            if (span <= 0.5f) continue;
+            for (n = 0; n < 12; n++)
+            {
+                const float an = (q * 90 + 8 + span * n / 11.0f) * 0.0174533f;
+                xy[2 * n] = cx + cosf(an) * 11 * k;
+                xy[2 * n + 1] = cy + sinf(an) * 11 * k;
+            }
+            UiPolyline(xy, 12, 2.6f * k, 1.0f, anim && in >= 1 && (int)(t * 4) % 4 == q ? lit : base);
+        }
+        UiCircle(cx, cy, 3 * k * dock_back(in), base);
+        return;
+    }
+    if (i == DOCK_XBOX)
+    {
+        // the classic X on its sphere: it grows out, then a light crosses it every few seconds
+        const int frame = !anim ? CLASSIC_X_GREY : in >= 1 ? (int)(fmodf(t, 2.4f) / 2.4f * CLASSIC_X_FRAMES) : CLASSIC_X_FRAMES - 1;
+        classic_x_draw(cx, cy, 30 * k * (anim ? dock_back(in) : 1.0f), frame);
+        return;
+    }
+    if (i == DOCK_ARCADE)
+    {
+        // a space invader stepping side to side, a shot going up from the cannon under it
+        const float px = 2.4f * k, sx = cx - 3.5f * px + (anim ? sinf(t * 3.0f) * 2 * k : 0), sy = cy - 10 * k - (1 - dock_back(in)) * 8 * k;
+        const D3DCOLOR g = anim ? D3DCOLOR_ARGB(255, 150, 255, 160) : c;
+        const int step = anim ? (int)(t * 4) & 1 : 0;
+        int x, y;
+        for (y = 0; y < 6; y++)
+            for (x = 0; x < 7; x++)
+                if (s_invader[step][y][x] == '1') UiRect(sx + x * px, sy + y * px, px + 0.3f, px + 0.3f, g);
+        if (anim && in >= 1)
+        {
+            const float shot = fmodf(t * 1.6f, 1.0f);
+            UiRect(cx - 0.7f * k, cy + 6 * k - shot * 8 * k, 1.4f * k, 3 * k, c);
+        }
+        UiRect(cx - 5 * k, cy + 10 * k, 10 * k, 2.5f * k, g);
+        UiRect(cx - 1.2f * k, cy + 8 * k, 2.4f * k, 2.5f * k, g);
+        return;
+    }
+    if (i == DOCK_APPS)
+    {
+        // a screen: it switches on (a line opening), then a wave runs across it
+        float xy[2 * 16];
+        int n;
+        UiRoundRing(cx - 12 * k, cy - 9 * k, 24 * k, 16 * k, 3 * k, 2.2f * k, c);
+        UiLine(cx - 5 * k, cy + 11 * k, cx + 5 * k, cy + 11 * k, 2.2f * k, c);
+        UiLine(cx, cy + 7 * k, cx, cy + 11 * k, 2.2f * k, c);
+        if (anim && in < 1)
+        {
+            const float hw = 8 * k * dock_ease(in * 1.6f);
+            if (hw > 0.5f) UiLine(cx - hw, cy - 1 * k, cx + hw, cy - 1 * k, 1.6f * k, c);
+            return;
+        }
+        for (n = 0; n < 16; n++)
+        {
+            xy[2 * n] = cx - 8 * k + n * k * 16 / 15.0f;
+            xy[2 * n + 1] = cy - 1 * k + 2.6f * k * sinf(n * 0.55f + (anim ? t * 6 : 0));
+        }
+        UiPolyline(xy, 16, 1.6f * k, 1.0f, c);
+        return;
+    }
+    if (i == DOCK_EMU)
+    {
+        // an arcade joystick: its base and two buttons, the red ball on its stick waggling
+        const float tilt = anim ? sinf(t * 7) * 0.32f * dock_ease(in) : 0.0f, bx = cx - 4.5f * k, by = cy + 6 * k, drop = (1 - dock_back(in)) * -6 * k;
+        const float tx = bx + sinf(tilt) * 12 * k, ty = by - cosf(tilt) * 12 * k + drop;
+        const int blink = anim ? (int)(t * 4) & 1 : 0;
+        const D3DCOLOR red = D3DCOLOR_ARGB(255, 230, 70, 80), gold = D3DCOLOR_ARGB(255, 255, 210, 60);
+        UiRoundRect(cx - 12 * k, cy + 4 * k, 24 * k, 7 * k, 3 * k, c, c);
+        // (not chosen: the buttons and the ball cut out of the base's white, no colour)
+        UiCircle(cx + 5 * k, cy + 7.5f * k, 1.8f * k, !anim ? D3DCOLOR_ARGB(255, 60, 64, 76) : blink ? gold : red);
+        UiCircle(cx + 9.5f * k, cy + 7.5f * k, 1.8f * k, !anim ? D3DCOLOR_ARGB(255, 60, 64, 76) : !blink ? gold : red);
+        UiLine(bx, by, tx, ty, 2.2f * k, c);
+        UiCircle(tx, ty, 4.2f * k, anim ? D3DCOLOR_ARGB(255, 235, 50, 60) : c);
+        if (anim) UiCircle(tx - 1.3f * k, ty - 1.4f * k, 1.2f * k, D3DCOLOR_ARGB(255, 255, 170, 175));
+        return;
+    }
+    if (i == DOCK_MEDIA)
+    {
+        // play, an equaliser beside it rising and dancing
+        int b;
+        UiStrip(cx - 10 * k, cy - 7 * k, cy + 7 * k, cx + 1 * k, cy, cy, c, c);
+        for (b = 0; b < 3; b++)
+        {
+            const float h = (anim ? 3.5f + 5.5f * fabsf(sinf(t * 5 + b * 1.3f)) : 4.0f + 2.0f * b) * k * dock_ease(in * 1.5f - b * 0.2f);
+            if (h > 0.5f) UiRect(cx + (3.5f + b * 3.4f) * k, cy + 7 * k - h, 2.2f * k, h, c);
+        }
+        return;
+    }
+    if (i == DOCK_CHAT)
+    {
+        // a bubble popping, then its dots typing
+        const float p = dock_back(in);
+        int d;
+        UiRoundRing(cx - 11 * k * p, cy - 8 * k * p, 22 * k * p, 14 * k * p, 5 * k * p, 2.2f * k, c);
+        UiStrip(cx - 6 * k * p, cy + 5 * k * p, cy + 6 * k * p, cx - 2 * k * p, cy + 5 * k * p, cy + 11 * k * p, c, c);
+        for (d = 0; d < 3; d++)
+        {
+            const float s = sinf(t * 7 - d * 0.9f), up = anim && in >= 1 && s > 0 ? 2 * k * s : 0.0f;
+            if (!anim || in > 0.5f + d * 0.15f) UiCircle(cx + (d - 1) * 5.5f * k, cy - 1 * k - up, 1.7f * k, c);
+        }
         return;
     }
     UiSetScale(cx, cy, k);
@@ -4683,9 +5096,14 @@ static void dock_sub(int i, char *out, int size)
     }
     else if (i == DOCK_CHAT)
     {
-        // its newest message, else what it is
-        ChatLast(out, size);
-        if (!out[0]) _snprintf(out, size - 1, "%s", L("El de LAIKA 64"));
+        // LAIKA Online: who is on (messages waiting first)
+        static OnlineState on;
+        const int n = SocialPending();
+        OnlineGet(&on);
+        if (n == 1) _snprintf(out, size - 1, "%s", L("1 aviso nuevo"));
+        else if (n) _snprintf(out, size - 1, L("%d avisos nuevos"), n);
+        else if (on.ok) _snprintf(out, size - 1, L("%d en l\xC3\xAD" "nea"), on.online);
+        else _snprintf(out, size - 1, "%s", L("El de LAIKA 64"));
     }
     out[size - 1] = 0;
 }
@@ -4776,6 +5194,7 @@ static int wx_shown(float c) { return (int)((g_settings.tempUnit ? c * 9 / 5 + 3
 
 // The weather now: its picture, the temperature big, then the city, what it is like and the day's figures; from x (or
 // centred on x), cy its middle, `size` the temperature's height.
+static float wx_enter(int k);   // (below)
 static void wx_now(const WeatherCity *c, float x, float cy, float size, int centred)
 {
     char num[16], cond[96], facts[160];
@@ -4793,7 +5212,7 @@ static void wx_now(const WeatherCity *c, float x, float cy, float size, int cent
     if (UiTextWidth(UI_REGULAR, size * 0.22f, cond) > textW) textW = UiTextWidth(UI_REGULAR, size * 0.22f, cond);
     if (UiTextWidth(UI_REGULAR, size * 0.18f, facts) > textW) textW = UiTextWidth(UI_REGULAR, size * 0.18f, facts);
     x0 = centred ? x - (ir * 2 + 14 + numW + 18 + textW) * 0.5f : x;
-    WeatherIcon(c->code, c->isDay, x0 + ir, cy, ir, 1.0f);
+    WeatherIconAnim(c->code, c->isDay, x0 + ir, cy, ir, 1.0f, UiTime(), wx_enter(0));
     WeatherTempDraw(UI_REGULAR, size, x0 + ir * 2 + 14, cy, COL_TEXT, c->temp, UI_LEFT);
     tx = x0 + ir * 2 + 14 + numW + 18;
     UiTextShadowed(UI_BOLD, size * 0.3f, tx, cy - size * 0.24f, COL_TEXT, c->name, UI_LEFT);
@@ -4802,17 +5221,28 @@ static void wx_now(const WeatherCity *c, float x, float cy, float size, int cent
 }
 
 // The next `n` days from x, y: the day, its picture, its highest and lowest (on cards when `cards`).
+// Clima just chosen in Saludo, Reloj or Lista: how far its picture or its day `k` has come in (0..1: one after
+// another); 1 elsewhere (Canales and Mosaico show the weather without it).
+static float wx_enter(int k)
+{
+    float e;
+    if (g_settings.homeStyle == HOME_CHANNELS || g_settings.homeStyle == HOME_TILES || g_settings.homeStyle == HOME_X360 || dock_chosen() != DOCK_WEATHER) return 1.0f;
+    e = dock_since() * 3.0f - 0.3f - k * 0.25f;
+    return e < 0 ? 0 : e > 1 ? 1 : e;
+}
+
 static void wx_days(const WeatherCity *c, float x, float y, int n, float cw, float ch, int cards)
 {
     int k;
     for (k = 0; k < n && k < WEATHER_DAYS; k++)
     {
-        const float cx = x + k * (cw + 10);
-        if (cards) UiRoundRect(cx, y, cw, ch, UiPanelRadius(12), D3DCOLOR_ARGB(k ? 26 : 40, 255, 255, 255), D3DCOLOR_ARGB(k ? 18 : 30, 255, 255, 255));
-        UiText(k ? UI_REGULAR : UI_BOLD, 13, cx + cw * 0.5f, y + 18, k ? COL_DIM : COL_TEXT, wx_day(k), UI_CENTER);
-        WeatherIcon(c->dayCode[k], 1, cx + cw * 0.5f, y + ch * 0.5f, 13, 1.0f);
-        WeatherTempDraw(UI_BOLD, 15, cx + cw * 0.5f - 3, y + ch - 17, COL_TEXT, c->dayMax[k], UI_RIGHT);
-        WeatherTempDraw(UI_REGULAR, 14, cx + cw * 0.5f + 5, y + ch - 17, COL_DIM, c->dayMin[k], UI_LEFT);
+        const float in = wx_enter(k + 1), cx = x + k * (cw + 10), yy = y + (1 - in) * 16;
+        if (in <= 0) continue;
+        if (cards) UiRoundRect(cx, yy, cw, ch, UiPanelRadius(12), D3DCOLOR_ARGB((int)((k ? 26 : 40) * in), 255, 255, 255), D3DCOLOR_ARGB((int)((k ? 18 : 30) * in), 255, 255, 255));
+        UiText(k ? UI_REGULAR : UI_BOLD, 13, cx + cw * 0.5f, yy + 18, UiAlpha(k ? COL_DIM : COL_TEXT, in), wx_day(k), UI_CENTER);
+        WeatherIconAnim(c->dayCode[k], 1, cx + cw * 0.5f, yy + ch * 0.5f, 13, in, UiTime() + k * 0.37f, in);
+        WeatherTempDraw(UI_BOLD, 15, cx + cw * 0.5f - 3, yy + ch - 17, UiAlpha(COL_TEXT, in), c->dayMax[k], UI_RIGHT);
+        WeatherTempDraw(UI_REGULAR, 14, cx + cw * 0.5f + 5, yy + ch - 17, UiAlpha(COL_DIM, in), c->dayMin[k], UI_LEFT);
     }
 }
 
@@ -4838,7 +5268,7 @@ static void home_draw_clock(void)
     _snprintf(text, sizeof(text) - 1, L("%s %d de %s"), L(days[st.wDayOfWeek % 7]), st.wDay, L(months[(st.wMonth + 11) % 12]));
     text[sizeof(text) - 1] = 0;
     UiTextShadowed(UI_REGULAR, 20, UI_WIDTH * 0.5f, 262, D3DCOLOR_ARGB(255, 215, 220, 232), text, UI_CENTER);
-    if (WeatherGet(wc) && wc[0].ok)
+    if (WeatherGet(wc) && wc[0].ok && s_homeSel != DOCK_WEATHER)   // (Clima chosen: its days below say it)
     {
         float w;
         _snprintf(text, sizeof(text) - 1, "  %s  " UI_CH_MIDDOT "  %s", wc[0].name, WeatherText(wc[0].code));
@@ -4851,7 +5281,7 @@ static void home_draw_clock(void)
     if (s_homeSel == DOCK_WEATHER)
     {
         WeatherCity c;
-        if (home_wx(&c)) wx_days(&c, (UI_WIDTH - (5 * 96 + 40)) * 0.5f, 312, 5, 96, 80, 0);
+        if (home_wx(&c)) wx_days(&c, (UI_WIDTH - (5 * 96 + 40)) * 0.5f, 290, 5, 96, 80, 0);
     }
     // the sections: glass circles in a gentle arc, the chosen one lit in its colour
     int dv[DOCK_COUNT], dn = dock_list(dv), j;
@@ -4965,7 +5395,7 @@ static void home_draw_list(void)
         if (home_wx(&c))
         {
             char facts[160];
-            WeatherIcon(c.code, c.isDay, 930, 254, 30, 1.0f);
+            WeatherIconAnim(c.code, c.isDay, 930, 254, 30, 1.0f, UiTime(), wx_enter(0));
             WeatherTempDraw(UI_REGULAR, 84, 930, 352, COL_TEXT, c.temp, UI_CENTER);
             _snprintf(text, sizeof(text) - 1, "%s  " UI_CH_MIDDOT "  %s", c.name, WeatherText(c.code));
             text[sizeof(text) - 1] = 0;
@@ -5024,7 +5454,16 @@ static void home_top(void)
 static void game_tile(const Game &g, float x, float y, float w, float h, int named)
 {
     CoverTex *c = cover_find(g.titleId);
-    if (c && c->tex && c->w && c->h) UiImageFill(c->tex, x, y, w, h, 0, (float)c->w, (float)c->h, D3DCOLOR_ARGB(255, 255, 255, 255));
+    if (c && c->tex && c->w && c->h)
+    {
+        // cut to the tile's shape from under the box's top band ("XBOX 360": cut through the middle, a sliver of it
+        // showed at the top of every tile; 0.115 still left a green line on some boxes)
+        const float band = 0.13f, cw = (float)c->w, chh = (float)c->h * (1.0f - band), ta = w / h;
+        float u0 = 0, u1 = 1, v0 = band, v1 = 1;
+        if (cw / chh < ta) { const float rh = cw / ta / c->h; v0 = band + ((1.0f - band) - rh) * 0.5f; v1 = v0 + rh; }
+        else { const float rw = chh * ta / cw; u0 = (1.0f - rw) * 0.5f; u1 = u0 + rw; }
+        UiImagePart(c->tex, x, y, w, h, u0, v0, u1, v1, D3DCOLOR_ARGB(255, 255, 255, 255));
+    }
     else draw_cover(g, x, y, w, h, 0, 0);
     if (named)
     {
@@ -5041,16 +5480,51 @@ static void tile_ring(float x, float y, float w, float h)
     UiRoundRing(x - 7, y - 7, w + 14, h + 14, 3, 4, D3DCOLOR_ARGB(255, 255, 255, 255));
 }
 
+// LAIKA Online's tile: messages not read and friendships asked, a pink count at its top right corner (x, cy).
+static void thin_arc(float cx, float cy, float r, float a0, float a1, float thick, D3DCOLOR c)
+{
+    const int n = 12;
+    int k;
+    for (k = 0; k < n; k++)
+    {
+        const float t0 = (a0 + (a1 - a0) * k / n) * 3.14159265f / 180, t1 = (a0 + (a1 - a0) * (k + 1) / n) * 3.14159265f / 180;
+        UiLine(cx + r * cosf(t0), cy + r * sinf(t0), cx + r * cosf(t1), cy + r * sinf(t1), thick, c);
+    }
+}
+
+static void social_dot(float x, float cy)
+{
+    const int n = SocialPending();
+    char t[8];
+    float w;
+    if (!n) return;
+    _snprintf(t, sizeof(t) - 1, n > 99 ? "99+" : "%d", n);
+    t[sizeof(t) - 1] = 0;
+    w = UiTextWidth(UI_BOLD, 12, t) + 14;
+    if (w < 22) w = 22;
+    UiRoundRect(x - w, cy - 11, w, 22, 11, D3DCOLOR_ARGB(255, 255, 92, 130), D3DCOLOR_ARGB(255, 255, 92, 130));
+    UiText(UI_BOLD, 12, x - w * 0.5f, cy, COL_TEXT, t, UI_CENTER);
+}
+
 // ---- Style "Canales": a row per section (its tile, then its games played last first), the chosen game's picture
 // behind; up / down the section, left / right the game ----
 #define CHAN_MAX 40
 #define CHAN_ROWS (DOCK_COUNT + 1)   // "Seguir jugando", then the sections
 static int s_chanPos[CHAN_ROWS];   // each row's chosen place (0 a section's tile, then its games; "Seguir jugando" from 1)
-static int s_chanRowSel = 1;
+static int s_chanRowSel = 0;   // (it opens on "Seguir jugando"; with nothing played, the first section)
+
+// The section chosen in the home's style (its symbol moves): Canales' row, Mosaico's tile, the others' s_homeSel.
+static int dock_chosen(void)
+{
+    if (g_settings.homeStyle == HOME_CHANNELS) return s_chanRowSel >= 1 ? s_chanRowSel - 1 : -1;
+    if (g_settings.homeStyle == HOME_TILES) return s_tileDock;
+    if (g_settings.homeStyle == HOME_X360) return s_pivDock;
+    return s_homeSel;
+}
 static float s_chanScroll;
 // The glides: the rows (toward s_homeSel), each row's covers, the white frame along the row; when the chosen one
 // last changed (the text above fades in).
-static float s_chanRowPos = 1, s_chanRowScroll[CHAN_ROWS], s_chanRing;
+static float s_chanRowPos = 0, s_chanRowScroll[CHAN_ROWS], s_chanRing;
 static float s_chanInfoAt;
 static int s_chanLastRow = -1, s_chanLastPos = -1;
 
@@ -5078,10 +5552,39 @@ static void chan_row(int row, float d, int chosen)
         if (x < x0 - 6 || x > UI_WIDTH) continue;
         if (wide)
         {
-            game_tile(g, x, y, cw, h, 0);
-            UiRoundRect(x, y + h * 0.5f, cw, h * 0.5f, 0, D3DCOLOR_ARGB(0, 0, 0, 0), D3DCOLOR_ARGB(215, 0, 0, 0));
-            UiTextFit(UI_BOLD, 14, cw - 24, g.name, text, sizeof(text));
-            if (t < 0.5f) UiText(UI_BOLD, 14, x + 12, y + h - 18, COL_TEXT, text, UI_LEFT);
+            // (proto_seguir A) the game's fan art filling the card, fading in; without one, its picture whole and
+            // centred over itself made big and dark (a logo or an app's picture no longer cut); the name and how long
+            // ago over a dark foot
+            const int th = thumb_find(g.titleId);
+            CoverTex *cv = cover_find(g.titleId);
+            UiRoundRect(x, y, cw, h, 0, D3DCOLOR_ARGB(255, 30, 34, 44), D3DCOLOR_ARGB(255, 16, 18, 26));
+            if (th >= 0 && s_thumb[th].state == TH_HAVE)
+            {
+                float in = (UiTime() - s_thumb[th].at) / 0.4f;
+                if (in > 1) in = 1;
+                UiImageFill(s_thumb[th].tex, x, y, cw, h, 0, (float)s_thumb[th].w, (float)s_thumb[th].h, D3DCOLOR_ARGB((int)(255 * in), 255, 255, 255));
+            }
+            else if (th >= 0 && s_thumb[th].state == TH_NONE && cv && cv->tex && cv->w && cv->h)
+            {
+                const float ih = h - 16, iw = ih * cv->w / cv->h > cw - 16 ? cw - 16 : ih * cv->w / cv->h, ih2 = iw * cv->h / cv->w;
+                UiImageFill(cv->tex, x, y, cw, h, 0, (float)cv->w, (float)cv->h, D3DCOLOR_ARGB(255, 90, 90, 96));
+                UiRect(x, y, cw, h, D3DCOLOR_ARGB(110, 0, 0, 0));
+                UiImage(cv->tex, x + (cw - iw) * 0.5f, y + 8 + (ih - ih2) * 0.5f, iw, ih2, 4, D3DCOLOR_ARGB(255, 255, 255, 255));
+            }
+            UiRoundRect(x, y + h * 0.45f, cw, h * 0.55f, 0, D3DCOLOR_ARGB(0, 0, 0, 0), D3DCOLOR_ARGB(225, 0, 0, 0));
+            if (t < 0.5f)
+            {
+                char ago[32];
+                UiTextFit(UI_BOLD, 14, cw - 24, g.name, text, sizeof(text));
+                UiText(UI_BOLD, 14, x + 12, y + h - 34, COL_TEXT, text, UI_LEFT);
+                format_ago(g.lastPlayed, ago, sizeof(ago));
+                UiText(UI_REGULAR, 11, x + 12, y + h - 16, D3DCOLOR_ARGB(255, 200, 206, 220), ago, UI_LEFT);
+            }
+            else
+            {
+                UiTextFit(UI_BOLD, 12, cw - 16, g.name, text, sizeof(text));
+                UiText(UI_BOLD, 12, x + 8, y + h - 12, COL_TEXT, text, UI_LEFT);
+            }
         }
         else game_tile(g, x, y, cw, h, 0);
     }
@@ -5271,6 +5774,9 @@ static int tiles_layout(HomeTile *t)
         HomeTile h = { 48, 110, rx - 16 - 48, 500, HT_GAME, last ? (int)(last - &s_games[0]) : idx[0] };
         t[c++] = h;
     }
+    const int online = dock_shown(DOCK_CHAT);   // (LAIKA Online hidden in START > Interfaz: no tile, the sections up)
+    const float sy = online ? 272.0f : 110.0f, sh = online ? 338.0f : 500.0f;
+    if (online)
     {
         HomeTile h = { rx, 110, rw, 148, HT_ONLINE, 0 };
         t[c++] = h;
@@ -5278,19 +5784,60 @@ static int tiles_layout(HomeTile *t)
     {
         // the sections shown, three a row; the last row's shared out among the ones it has (all eight: LAIKA Media and
         // the chat half of the third row each, as before)
-        int dv[DOCK_COUNT], dn = dock_list(dv);
+        int dv[DOCK_COUNT], dn = dock_list(dv), j, m2 = 0;
+        for (j = 0; j < dn; j++) if (dv[j] != DOCK_CHAT) dv[m2++] = dv[j];   // (LAIKA Online: its own tile above)
+        if (m2) dn = m2;
         const int rows = (dn + 2) / 3;
-        const float rh = (338 - gap * (rows - 1)) / rows;
+        const float rh = (sh - gap * (rows - 1)) / rows;
         (void)cw; (void)ch;
         for (k = 0; k < dn; k++)
         {
             const int row = k / 3, m = dn - row * 3 < 3 ? dn - row * 3 : 3;
             const float tw = (rw - gap * (m - 1)) / m;
-            HomeTile h = { rx + (k % 3) * (tw + gap), 272 + row * (rh + gap), tw, rh, HT_DOCK, dv[k] };
+            HomeTile h = { rx + (k % 3) * (tw + gap), sy + row * (rh + gap), tw, rh, HT_DOCK, dv[k] };
             t[c++] = h;
         }
     }
     return c;
+}
+
+static void *s_heroTex;                // the big tile's picture last drawn, and when it changed (it fades in)
+static float s_heroAt;
+static DWORD s_heroGame;               // the big tile's game, and since when (its picture awaited: no cover meanwhile)
+static float s_heroWait;
+
+// The big tile's picture (Xbox 360's and Mosaico's homes): fading in over the one before (the background's one fading
+// out, or the fan art), else over a plain dark card while it loads - its cover only when no picture came after a while
+// (no cover flashing between two pictures, nor while a tab's picture loads).
+static void hero_picture(const Game &g, float x, float y, float w, float h, float r)
+{
+    IDirect3DTexture9 *pic = NULL, *under = NULL;
+    float pw = 0, ph = 0, uw = 0, uh = 0, fade;
+    art_want(g.titleId);
+    if (g.titleId != s_heroGame) { s_heroGame = g.titleId; s_heroWait = UiTime(); }
+    if (s_bg.tex && s_bg.titleId == g.titleId && s_bg.mode == BG_PICTURE)
+    {
+        pic = s_bg.tex; pw = (float)s_bg.w; ph = (float)s_bg.h;
+        if (s_bgOld.tex && s_bgOld.titleId == g.titleId && s_bgOld.mode == BG_PICTURE) { under = s_bgOld.tex; uw = (float)s_bgOld.w; uh = (float)s_bgOld.h; }
+        else if (s_art.tex && s_art.titleId == g.titleId) { under = s_art.tex; uw = (float)s_art.w; uh = (float)s_art.h; }
+    }
+    else if (s_art.tex && s_art.titleId == g.titleId) { pic = s_art.tex; pw = (float)s_art.w; ph = (float)s_art.h; }
+    if (pic != s_heroTex) { s_heroTex = pic; s_heroAt = UiTime(); }
+    fade = (UiTime() - s_heroAt) / (under ? 0.45f : 0.6f);
+    if (fade > 1) fade = 1;
+    UiRoundRect(x, y, w, h, r, D3DCOLOR_ARGB(255, 30, 34, 44), D3DCOLOR_ARGB(255, 16, 18, 26));
+    if (under && fade < 1) UiImageFill(under, x, y, w, h, r, uw, uh, D3DCOLOR_ARGB(255, 255, 255, 255));
+    else if (!pic)
+    {
+        const float ca = (UiTime() - s_heroWait - 1.2f) / 0.4f;
+        if (ca > 0)
+        {
+            shift_push(0, 0, ca > 1 ? 1.0f : ca);
+            cover_tile(g, x, y, w, h, r);
+            shift_pop();
+        }
+    }
+    if (pic) UiImageFill(pic, x, y, w, h, r, pw, ph, D3DCOLOR_ARGB((int)(255 * fade * fade * (3 - 2 * fade)), 255, 255, 255));
 }
 
 static void home_draw_tiles(void)
@@ -5306,6 +5853,7 @@ static void home_draw_tiles(void)
     if (s_tileSel >= n) s_tileSel = n - 1;
     wxHave = home_wx(&wxc);
     wxOn = wxHave && t[s_tileSel].kind == HT_DOCK && t[s_tileSel].arg == DOCK_WEATHER;
+    s_tileDock = t[s_tileSel].kind == HT_DOCK ? t[s_tileSel].arg : -1;
     for (k = 0; k < n; k++)
     {
         const HomeTile &h = t[k];
@@ -5323,13 +5871,8 @@ static void home_draw_tiles(void)
         else if (h.kind == HT_GAME)
         {
             const Game &g = s_games[h.arg];
-            // the last game: its picture (the background's), "Seguir jugando", its name, its facts, its buttons
-            art_want(g.titleId);
-            if (s_bg.tex && s_bg.titleId == g.titleId && s_bg.mode == BG_PICTURE)
-                UiImageFill(s_bg.tex, h.x, h.y, h.w, h.h, UiPanelRadius(6), (float)s_bg.w, (float)s_bg.h, D3DCOLOR_ARGB(255, 255, 255, 255));
-            else if (s_art.tex && s_art.titleId == g.titleId)
-                UiImageFill(s_art.tex, h.x, h.y, h.w, h.h, UiPanelRadius(6), (float)s_art.w, (float)s_art.h, D3DCOLOR_ARGB(255, 255, 255, 255));
-            else cover_tile(g, h.x, h.y, h.w, h.h, UiPanelRadius(6));
+            // the last game: its picture (fading in, as Xbox 360's), "Seguir jugando", its name, its facts, its buttons
+            hero_picture(g, h.x, h.y, h.w, h.h, UiPanelRadius(6));
             UiRoundRect(h.x, h.y, h.w, 70, 0, D3DCOLOR_ARGB(150, 0, 0, 0), D3DCOLOR_ARGB(0, 0, 0, 0));
             UiRoundRect(h.x, h.y + h.h * 0.45f, h.w, h.h * 0.55f, 0, D3DCOLOR_ARGB(0, 0, 0, 0), D3DCOLOR_ARGB(235, 0, 0, 0));
             UiTextShadowed(UI_BOLD, 12, h.x + 22, h.y + 28, D3DCOLOR_ARGB(255, 220, 224, 232), g.lastPlayed ? L("SEGUIR JUGANDO") : L(s_catNames[g.cat]), UI_LEFT);
@@ -5351,7 +5894,7 @@ static void home_draw_tiles(void)
             if (h.arg == DOCK_WEATHER && wxHave)
             {
                 // Clima's tile alive: the weather's picture and the temperature
-                WeatherIcon(wxc.code, wxc.isDay, h.x + h.w * 0.5f - 24, h.y + 38, 15, 1.0f);
+                WeatherIconAnim(wxc.code, wxc.isDay, h.x + h.w * 0.5f - 24, h.y + 38, 15, 1.0f, UiTime(), 1.0f);
                 WeatherTempDraw(UI_BOLD, 28, h.x + h.w * 0.5f + 2, h.y + 40, COL_TEXT, wxc.temp, UI_LEFT);
             }
             else if (h.w > h.h * 1.6f) dock_icon(h.arg, h.x + h.w - 44, h.y + h.h * 0.5f - 8, 1.7f, 0, 1);   // (Ver y escuchar, wide)
@@ -5366,6 +5909,7 @@ static void home_draw_tiles(void)
             int u;
             UiRoundRect(h.x, h.y, h.w, h.h, UiPanelRadius(8), D3DCOLOR_ARGB(232, 22, 26, 38), D3DCOLOR_ARGB(232, 18, 21, 32));
             UiText(UI_BOLD, 18, h.x + 20, h.y + 28, COL_TEXT, "LAIKA Online", UI_LEFT);
+            social_dot(h.x + h.w - 16, h.y + 28);
             if (s_band.ok) _snprintf(text, sizeof(text) - 1, L("%d en l\xC3\xAD" "nea  " UI_CH_MIDDOT "  %d salas"), s_band.online, s_band.roomCount);
             else _snprintf(text, sizeof(text) - 1, "%s", L("Conectando" UI_CH_ELLIPSIS));
             text[sizeof(text) - 1] = 0;
@@ -5423,7 +5967,6 @@ static int home_input_tiles(IDirect3DDevice9 *dev, WORD b)
     if (b & XINPUT_GAMEPAD_DPAD_LEFT) s_tileSel = tiles_move(t, n, s_tileSel, -1, 0);
     if (b & XINPUT_GAMEPAD_DPAD_DOWN) s_tileSel = tiles_move(t, n, s_tileSel, 0, 1);
     if (b & XINPUT_GAMEPAD_DPAD_UP) s_tileSel = tiles_move(t, n, s_tileSel, 0, -1);
-    if (b & XINPUT_GAMEPAD_RIGHT_SHOULDER) { home_open_tab(TAB_ALL); return SCR_LIBRARY; }
     if (t[s_tileSel].kind == HT_GAME)
     {
         Game *g = &s_games[t[s_tileSel].arg];
@@ -5432,8 +5975,659 @@ static int home_input_tiles(IDirect3DDevice9 *dev, WORD b)
         return SCR_HOME;
     }
     if (!(b & XINPUT_GAMEPAD_A)) return SCR_HOME;
-    if (t[s_tileSel].kind == HT_ONLINE) { OnlineRefresh(); s_toolBack = SCR_HOME; return SCR_ONLINE; }
+    if (t[s_tileSel].kind == HT_ONLINE) { OnlineRefresh(); SocialWantTab(SOC_ONLINE); s_toolBack = SCR_HOME; return SCR_ONLINE; }   // (Social on its online players tab)
     return home_open_dock(t[s_tileSel].arg);
+}
+
+// ---- Style "Xbox 360" (proto_vista_360 C): tabs across the top - Inicio, then each section shown - and under the
+// chosen one its tiles: a big one, squares two high, its games; the tiles go on to the right (the row glides) ----
+// (the Xbox 360 style's own tiles: a section's whole list, the search; LAIKA Online's general chat, a tab of its page
+// (arg SOC_*), the account; Clima's other cities (arg: the city); LAIKA Media's parts (arg MT_*))
+enum { HT_ALL = HT_ONLINE + 1, HT_SEARCH, HT_CHATT, HT_SOC, HT_ACCOUNT, HT_WX, HT_MEDIA, HT_FAVS };   // HT_FAVS: Inicio's favourites, one at a time
+enum { MT_PLUTO = 0, MT_TV, MT_RADIO, MT_FILES, MT_HUB, MT_COUNT };
+#define PIV_MAX (DOCK_COUNT + 1)
+#define PIV_TILES 24
+static int s_pivSel, s_pivTile;
+static float s_pivScroll, s_pivTabScroll;
+static int s_pivSlideDir;              // the tiles come in from the right (1) or the left (-1) after LB / RB
+static float s_pivSlideAt = -10.0f;    // ... since then (UiTime)
+static int s_favShow;                  // Inicio's favourites tile: the one shown, since when (it slides on to the next)
+static float s_favAt;
+#define X360_GREEN D3DCOLOR_ARGB(255, 16, 124, 16)   // the original dashboard's tiles (proto_x360_limpio B)
+
+// The tabs: -1 Inicio, then the sections shown (DOCK_*); the count.
+static int piv_list(int *out)
+{
+    int dv[DOCK_COUNT], dn = dock_list(dv), k;
+    out[0] = -1;
+    for (k = 0; k < dn; k++) out[k + 1] = dv[k];
+    return dn + 1;
+}
+
+// The chosen tab's tiles, in the row's own coordinates (x past the screen's right edge: further along); the count.
+static int piv_layout(HomeTile *t)
+{
+    // the grid (proto_dash360_acomodo): from the margin at 48 to the one at 1232, gaps of 12; the big tile the left half,
+    // the squares in the right half two high (Inicio: under LAIKA Online across), going on to the right past 1232
+    const float top = 168, bot = 604, gap = 12, bigW = 584, R0 = 48 + bigW + gap, cw = (UI_WIDTH - 48 - R0 - gap * 2) / 3;
+    const float onH = 128;
+    int pv[PIV_MAX], pn = piv_list(pv), c = 0, idx[PIV_TILES], n, k, cell = 0;
+    int dock;
+    float cy0 = top, ch = (bot - top - gap) / 2;
+    if (s_pivSel >= pn) s_pivSel = pn - 1;
+    dock = pv[s_pivSel];
+    // a tile in the squares' grid: two high, going right
+#define PIV_CELL(kind_, arg_) do { HomeTile h_ = { R0 + (cell / 2) * (cw + gap), cy0 + (cell % 2) * (ch + gap), cw, ch, kind_, arg_ }; t[c++] = h_; cell++; } while (0)
+    if (dock < 0)
+    {
+        // Inicio (proto_paneles_pequenos P1): the game played last 16:9 in the middle; Favoritos and Buscar small on
+        // its left, LAIKA Online and the weather small on its right - one block, centred, the wallpaper around it
+        // (LAIKA Online or Clima hidden in START > Interfaz: the other one the column's whole height; both, no column)
+        const int on = dock_shown(DOCK_CHAT), wx = dock_shown(DOCK_WEATHER);
+        const float hw = 640, hh = 360, g = 12, sq = (hh - g) / 2, bw = sq + hw + g + (on || wx ? sq + g : 0), x0 = (UI_WIDTH - bw) / 2, y0 = 214;
+        Game *last = home_game();
+        int rec[1], nr = tab_recent(TAB_ALL, rec, 1);
+        {
+            HomeTile h = { x0, y0, sq, sq, HT_FAVS, 0 };
+            t[c++] = h;
+        }
+        {
+            HomeTile h = { x0, y0 + sq + g, sq, sq, HT_SEARCH, 1 };
+            t[c++] = h;
+        }
+        if (last || nr)
+        {
+            HomeTile h = { x0 + sq + g, y0, hw, hh, HT_GAME, last ? (int)(last - &s_games[0]) : rec[0] };
+            t[c++] = h;
+        }
+        if (on)
+        {
+            HomeTile h = { x0 + sq + g * 2 + hw, y0, sq, wx ? sq : hh, HT_ONLINE, 3 };   // (3: Inicio's card)
+            t[c++] = h;
+        }
+        if (wx)
+        {
+            HomeTile h = { x0 + sq + g * 2 + hw, on ? y0 + sq + g : y0, sq, on ? sq : hh, HT_WX, 0x100 };   // (0x100: Inicio's sky, the main city)
+            t[c++] = h;
+        }
+        (void)bigW; (void)R0; (void)cw; (void)onH; (void)cy0; (void)ch; (void)cell; (void)top; (void)bot; (void)pn; (void)pv; (void)k; (void)idx; (void)n;
+        return c;
+    }
+    if (s_dockTabs[dock] >= 0)
+    {
+        // a section with games: its game played last big, its whole list, the search, then its other games
+        n = dock_recent(dock, idx, PIV_TILES - 3);
+        {
+            HomeTile h = { 48, top, bigW, bot - top, n ? HT_GAME : HT_DOCK, n ? idx[0] : dock };
+            t[c++] = h;
+        }
+        {
+            // (proto_x360tab A) the whole list and the search as two slim buttons over the games; the games 3 across
+            const float bw = (cw * 3 + gap) / 2, bh = 44;
+            HomeTile all = { R0, top, bw, bh, HT_ALL, s_dockTabs[dock] }, se = { R0 + bw + gap, top, bw, bh, HT_SEARCH, 0 };
+            t[c++] = all;
+            t[c++] = se;
+            cy0 = top + bh + gap;
+            ch = (bot - cy0 - gap) / 2;
+        }
+        for (k = 1; k < n && c < PIV_TILES; k++) PIV_CELL(HT_GAME, idx[k]);
+        return c;
+    }
+    if (dock == DOCK_CHAT)
+    {
+        // LAIKA Online (proto_online_chat A): who is on big; the general chat wide and Solicitudes; Bandeja, Amigos,
+        // Ranking; Buscar and the account under them
+        const float x2 = R0 + cw + gap, x3 = x2 + cw + gap, rh = (bot - top - gap * 2) / 3, y1 = top + rh + gap, y2 = y1 + rh + gap;
+        HomeTile big = { 48, top, bigW, bot - top, HT_ONLINE, 1 }, chat = { R0, top, cw * 2 + gap, rh, HT_CHATT, 0 }, req = { x3, top, cw, rh, HT_SOC, SOC_REQ };
+        HomeTile in = { R0, y1, cw, rh, HT_SOC, SOC_INBOX }, fr = { x2, y1, cw, rh, HT_SOC, SOC_FRIENDS }, rk = { x3, y1, cw, rh, HT_SOC, SOC_RANK };
+        HomeTile se = { R0, y2, cw, rh, HT_SOC, SOC_SEARCH }, ac = { x2, y2, cw, rh, HT_ACCOUNT, 0 };
+        t[c++] = big; t[c++] = chat; t[c++] = req; t[c++] = in; t[c++] = fr; t[c++] = rk; t[c++] = se; t[c++] = ac;
+        return c;
+    }
+    {
+        // Clima, LAIKA Media: their own tile, big
+        HomeTile h = { 48, top, bigW, bot - top, HT_DOCK, dock };
+        t[c++] = h;
+    }
+    if (dock == DOCK_WEATHER)
+    {
+        // the other cities, a tile each (the big one is the main city's)
+        static WeatherCity wc[WEATHER_MAX_CITIES];
+        const int nc = WeatherGet(wc);
+        for (k = 1; k < nc; k++) PIV_CELL(HT_WX, k);
+    }
+    if (dock == DOCK_MEDIA)
+        for (k = 0; k < MT_COUNT; k++) PIV_CELL(HT_MEDIA, k);
+#undef PIV_CELL
+    return c;
+}
+
+// A tab's name as the Xbox 360 style shows it: lower case ("inicio", "xbox 360", "vídeo y apps").
+static const char *piv_name(int dock)
+{
+    static char out[PIV_MAX][48];
+    const char *src = dock < 0 ? L("Inicio") : L(s_dockNames[dock]);
+    char *o = out[(dock + 1) % PIV_MAX];
+    int i;
+    for (i = 0; src[i] && i < 47; i++)
+    {
+        const unsigned char ch = (unsigned char)src[i];
+        o[i] = ch >= 'A' && ch <= 'Z' ? (char)(ch + 32) : (char)ch;
+        // (UTF-8's capital letters with accents: Á É Í Ó Ú Ñ -> lower case)
+        if (ch == 0xC3 && src[i + 1] >= (char)0x80 && (unsigned char)src[i + 1] <= 0x9E) { o[i++] = (char)0xC3; o[i] = (char)((unsigned char)src[i] + 32); }
+    }
+    o[i] = 0;
+    return o;
+}
+
+static void home_draw_x360(void)
+{
+    HomeTile t[PIV_TILES];
+    int pv[PIV_MAX], pn = piv_list(pv), n, k;
+    char text[96], ago[32];
+    WeatherCity wxc;
+    const int wxHave = home_wx(&wxc);
+    float want, x;
+    UiRect(-HOME_BLEED, -HOME_BLEED, UI_WIDTH + HOME_BLEED * 2, UI_HEIGHT + HOME_BLEED * 2, D3DCOLOR_ARGB(70, 8, 10, 16));
+    s_headerMinimal = 1;   // (LAUNCH's header - Laika, the Wi-Fi, the player, who is online, the temperatures - no clock)
+    draw_header(NULL, 0, 1);
+    s_headerMinimal = 0;
+    n = piv_layout(t);
+    if (s_pivTile >= n) s_pivTile = n - 1;
+    if (s_pivTile < 0) s_pivTile = 0;
+    s_pivDock = t[s_pivTile].kind == HT_DOCK ? t[s_pivTile].arg : pv[s_pivSel];
+    {
+        // the tabs: four at a time, centred under the header (proto_paneles_pequenos P1), the chosen one white; the
+        // group glides when the four change; chevrons when there are more on a side
+        float tx[PIV_MAX], tw[PIV_MAX], gw = 0, want0;
+        const int first = s_pivSel < 3 ? 0 : s_pivSel + 1 >= pn ? (pn - 4 > 0 ? pn - 4 : 0) : s_pivSel - 2;
+        const int last = first + 4 < pn ? first + 4 : pn;
+        x = 0;
+        for (k = 0; k < pn; k++)
+        {
+            tx[k] = x;
+            tw[k] = UiTextWidth(UI_REGULAR, 28, piv_name(pv[k]));
+            x += tw[k] + 36;
+        }
+        gw = tx[last - 1] + tw[last - 1] - tx[first];
+        want0 = UI_WIDTH * 0.5f - gw * 0.5f - tx[first];
+        if (s_pivTabScroll == 0) s_pivTabScroll = want0;   // (the first time in place, not gliding in)
+        s_pivTabScroll += (want0 - s_pivTabScroll) * 0.25f;
+        for (k = 0; k < pn; k++)
+        {
+            const int sel = k == s_pivSel, shown = k >= first && k < last;
+            const float px = s_pivTabScroll + tx[k];
+            if (!shown || px < 40 || px + tw[k] > UI_WIDTH - 40) continue;
+            UiTextShadowed(UI_REGULAR, 28, px, 128, sel ? COL_TEXT : D3DCOLOR_ARGB(255, 172, 178, 196), piv_name(pv[k]), UI_LEFT);
+        }
+        if (last < pn) UiTextShadowed(UI_BOLD, 24, s_pivTabScroll + tx[last - 1] + tw[last - 1] + 26, 128, COL_DIM, UI_CH_RCHEVRON, UI_CENTER);
+        if (first > 0) UiTextShadowed(UI_BOLD, 24, s_pivTabScroll + tx[first] - 26, 128, COL_DIM, UI_CH_LCHEVRON, UI_CENTER);
+    }
+    {
+        // the tiles' row slid so the chosen tile shows whole
+        const HomeTile &s = t[s_pivTile];
+        want = s_pivScroll;
+        if (s.x + s.w - want > UI_WIDTH - 48) want = s.x + s.w - (UI_WIDTH - 48);
+        if (s.x - want < 48) want = s.x - 48;
+        if (want < 0) want = 0;
+        s_pivScroll += (want - s_pivScroll) * 0.25f;
+    }
+    float slideX = 0, slideA = 1;
+    {
+        const float st = (UiTime() - s_pivSlideAt) / 0.5f;
+        if (st < 1)
+        {
+            const float e = 1 - (1 - st) * (1 - st) * (1 - st);
+            slideX = s_pivSlideDir * 280 * (1 - e);
+            slideA = 0.2f + 0.8f * e;
+        }
+    }
+    for (k = 0; k < n; k++)
+    {
+        const HomeTile &h0 = t[k];
+        HomeTile h = h0;
+        float dy, a = slot_in(k, &dy) * slideA, inside;
+        h.x -= s_pivScroll;
+        h.x += slideX;
+        {
+            // only whole tiles: one cut by the margins (48, 1232) fades with what is cut, gone past a quarter of it
+            const float l = h.x > 48 ? h.x : 48, r = h.x + h.w < UI_WIDTH - 48 ? h.x + h.w : UI_WIDTH - 48;
+            inside = r > l ? (r - l) / h.w : 0.0f;
+            inside = (inside - 0.75f) / 0.25f;
+            if (inside <= 0.01f) continue;
+            if (inside < 1) a *= inside;
+        }
+        shift_push(0, dy, a);
+        if (h.kind == HT_GAME)
+        {
+            const Game &g = s_games[h.arg];
+            const int big = h.w > 400;
+            if (big)
+            {
+                // the big one: its picture (hero_picture), "Seguir jugando" and its name, facts and buttons
+                hero_picture(g, h.x, h.y, h.w, h.h, 0);
+                UiRoundRect(h.x, h.y + h.h * 0.45f, h.w, h.h * 0.55f, 0, D3DCOLOR_ARGB(0, 0, 0, 0), D3DCOLOR_ARGB(225, 0, 0, 0));
+                UiTextShadowed(UI_BOLD, 12, h.x + 20, h.y + h.h - 84, D3DCOLOR_ARGB(255, 220, 224, 232), g.lastPlayed ? L("SEGUIR JUGANDO") : L(s_catNames[g.cat]), UI_LEFT);
+                UiTextFit(UI_BOLD, 30, h.w - 40, g.name, text, sizeof(text));
+                UiTextShadowed(UI_BOLD, 30, h.x + 20, h.y + h.h - 54, COL_TEXT, text, UI_LEFT);
+                format_ago(g.lastPlayed, ago, sizeof(ago));
+                if (g.lastPlayed) UiTextShadowed(UI_REGULAR, 14, h.x + 20, h.y + h.h - 26, D3DCOLOR_ARGB(255, 220, 224, 232), ago, UI_LEFT);
+            }
+            else game_tile(g, h.x, h.y, h.w, h.h, h.h >= 140);
+        }
+        else if (h.kind == HT_DOCK)
+        {
+            const int big = h.w > 400;
+            UiRoundRect(h.x, h.y, h.w, h.h, 0, X360_GREEN, X360_GREEN);
+            if (!big && h.h < 110)
+            {
+                // a short one (Inicio's row): its icon over its name, as the original's
+                dock_icon(h.arg, h.x + h.w * 0.5f, h.y + 34, 1.3f, 0, 1);
+                UiText(UI_REGULAR, 17, h.x + 12, h.y + h.h - 16, COL_TEXT, s_dockNames[h.arg], UI_LEFT);
+            }
+            else if (big && h.arg == DOCK_WEATHER && wxHave)
+            {
+                UiText(UI_BOLD, 12, h.x + 22, h.y + 28, D3DCOLOR_ARGB(255, 220, 236, 244), "CLIMA", UI_LEFT);
+                wx_now(&wxc, h.x + 18, h.y + 130, 96, 0);
+                wx_days(&wxc, h.x + 22, h.y + h.h - 160, 5, (h.w - 44 - 40) / 5, 130, 1);
+            }
+            else
+            {
+                if (!big && h.arg == DOCK_WEATHER && wxHave)
+                {
+                    WeatherIconAnim(wxc.code, wxc.isDay, h.x + h.w * 0.5f - 24, h.y + 50, 15, 1.0f, UiTime(), 1.0f);
+                    WeatherTempDraw(UI_BOLD, 28, h.x + h.w * 0.5f + 2, h.y + 52, COL_TEXT, wxc.temp, UI_LEFT);
+                }
+                else dock_icon(h.arg, h.x + h.w * 0.5f, h.y + h.h * 0.42f, big ? 3.2f : 1.6f, 0, 1);
+                UiText(UI_BOLD, big ? 28 : 16, h.x + (big ? 22 : 14), h.y + h.h - (big ? 56 : 32), COL_TEXT, s_dockNames[h.arg], UI_LEFT);
+                dock_sub(h.arg, text, sizeof(text));
+                if (text[0]) UiText(UI_REGULAR, big ? 16 : 12, h.x + (big ? 22 : 14), h.y + h.h - (big ? 26 : 13), D3DCOLOR_ARGB(240, 255, 255, 255), text, UI_LEFT);
+            }
+        }
+        else if (h.kind == HT_FAVS)
+        {
+            // the favourites, one at a time: each 4.5 s the next comes in from the left, the shown one going out to the
+            // right (0.7 s), inside the tile; the star, "Favoritos" and how many under them
+            int fv[64], nf = 0, i;
+            for (i = 0; i < (int)s_games.size() && nf < 64; i++)
+                if (s_games[i].fav && !s_games[i].hidden) fv[nf++] = i;
+            UiRoundRect(h.x, h.y, h.w, h.h, 0, D3DCOLOR_ARGB(255, 30, 34, 48), D3DCOLOR_ARGB(255, 24, 27, 38));
+            if (nf)
+            {
+                float st;
+                if (s_favAt <= 0) s_favAt = UiTime();
+                if (UiTime() - s_favAt > 4.5f + 0.7f) { s_favShow = (s_favShow + 1) % nf; s_favAt = UiTime() - 0.0f; }
+                s_favShow %= nf;
+                st = (UiTime() - s_favAt) / 0.7f;
+                UiClip(h.x, h.y, h.w, h.h);
+                if (st < 1 && nf > 1)
+                {
+                    const float e = st * st * (3 - 2 * st), prev = (float)((s_favShow + nf - 1) % nf);
+                    cover_tile(s_games[fv[(int)prev]], h.x - h.w * e, h.y, h.w, h.h, 0);
+                    cover_tile(s_games[fv[s_favShow]], h.x + h.w * (1 - e), h.y, h.w, h.h, 0);
+                }
+                else cover_tile(s_games[fv[s_favShow]], h.x, h.y, h.w, h.h, 0);
+                UiClip(0, 0, 0, 0);
+                UiRoundRect(h.x, h.y + h.h - 34, h.w, 34, 0, D3DCOLOR_ARGB(0, 0, 0, 0), D3DCOLOR_ARGB(220, 0, 0, 0));
+            }
+            else
+            {
+                UiTextShadowed(UI_REGULAR, 12, h.x + h.w * 0.5f, h.y + h.h * 0.36f, COL_DIM, "Marca juegos con X", UI_CENTER);
+                UiTextShadowed(UI_REGULAR, 12, h.x + h.w * 0.5f, h.y + h.h * 0.36f + 16, COL_DIM, "en la biblioteca", UI_CENTER);
+            }
+            {
+                // a thin star (proto_minimal 1): its ten points joined
+                float px = 0, py = 0;
+                int k;
+                for (k = 0; k <= 10; k++)
+                {
+                    const float r = k % 2 ? 2.8f : 6.5f, ang = -1.5707963f + (k % 10) * 0.6283185f;
+                    const float qx = h.x + 18 + r * cosf(ang), qy = h.y + h.h - 16 + r * sinf(ang);
+                    if (k) UiLine(px, py, qx, qy, 1.4f, COL_TEXT);
+                    px = qx;
+                    py = qy;
+                }
+            }
+            UiTextShadowed(UI_REGULAR, 13, h.x + 30, h.y + h.h - 16, COL_TEXT, "Favoritos", UI_LEFT);
+            if (nf)
+            {
+                _snprintf(text, sizeof(text) - 1, "%d", nf);
+                text[sizeof(text) - 1] = 0;
+                UiTextShadowed(UI_REGULAR, 12, h.x + h.w - 10, h.y + h.h - 16, COL_DIM, text, UI_RIGHT);
+            }
+        }
+        else if (h.kind == HT_SEARCH && h.arg == 1)
+        {
+            // Inicio's search: green, the magnifier big
+            const float mr = h.h * 0.1f, mx = h.x + h.w * 0.5f - mr * 0.3f, my = h.y + h.h * 0.4f - mr * 0.3f;
+            UiRoundRect(h.x, h.y, h.w, h.h, 0, X360_GREEN, X360_GREEN);
+            UiRoundRing(mx - mr, my - mr, mr * 2, mr * 2, mr, 3, COL_TEXT);   // (a magnifier: its lens and handle)
+            UiLine(mx + mr * 0.7f, my + mr * 0.7f, mx + mr * 1.5f, my + mr * 1.5f, 4, COL_TEXT);
+            UiText(UI_REGULAR, 13, h.x + 10, h.y + h.h - 16, COL_TEXT, "Buscar juego", UI_LEFT);
+        }
+        else if ((h.kind == HT_ALL || h.kind == HT_SEARCH) && h.h < 60)
+        {
+            // a section's slim buttons (proto_x360tab A): dark, a thin icon, the words; the list's count at the right
+            const float cy = h.y + h.h * 0.5f;
+            int k2;
+            UiRoundRect(h.x, h.y, h.w, h.h, 8, D3DCOLOR_ARGB(235, 30, 33, 44), D3DCOLOR_ARGB(235, 30, 33, 44));
+            if (h.kind == HT_ALL)
+            {
+                for (k2 = 0; k2 < 4; k2++) UiRoundRing(h.x + 14 + (k2 % 2) * 8, cy - 7 + (k2 / 2) * 8, 6, 6, 1.5f, 1.4f, COL_TEXT);   // (a grid)
+                _snprintf(text, sizeof(text) - 1, "%d", tab_count(h.arg));
+                text[sizeof(text) - 1] = 0;
+                UiText(UI_REGULAR, 14, h.x + h.w - 14, cy, COL_DIM, text, UI_RIGHT);
+            }
+            else
+            {
+                UiRoundRing(h.x + 14, cy - 8, 12, 12, 6, 1.6f, COL_TEXT);   // (a magnifier)
+                UiLine(h.x + 24, cy + 2, h.x + 29, cy + 7, 2, COL_TEXT);
+            }
+            UiText(UI_REGULAR, 15, h.x + 40, cy, COL_TEXT, h.kind == HT_ALL ? "Todos los juegos" : "Buscar", UI_LEFT);
+        }
+        else if (h.kind == HT_ALL || h.kind == HT_SEARCH)
+        {
+            const D3DCOLOR col = h.kind == HT_ALL ? X360_GREEN : D3DCOLOR_ARGB(255, 58, 104, 214);
+            UiRoundRect(h.x, h.y, h.w, h.h, 0, col, col);
+            if (h.kind == HT_ALL)
+            {
+                _snprintf(text, sizeof(text) - 1, "%d", tab_count(h.arg));
+                text[sizeof(text) - 1] = 0;
+                UiText(UI_REGULAR, 32, h.x + h.w - 14, h.y + 32, COL_TEXT, text, UI_RIGHT);
+            }
+            else LLIcon(UI_ICON_CROSSHAIR, h.x + 30, h.y + 32, COL_TEXT);
+            UiText(UI_BOLD, 16, h.x + 14, h.y + h.h - 22, COL_TEXT, h.kind == HT_ALL ? "Todos los juegos" : "Buscar", UI_LEFT);
+        }
+        else if (h.kind == HT_CHATT)
+        {
+            // the general chat: its newest message
+            char fit[160];
+            UiRoundRect(h.x, h.y, h.w, h.h, 0, s_dockCols[DOCK_CHAT], s_dockCols[DOCK_CHAT]);
+            dock_icon(DOCK_CHAT, h.x + h.w - 40, h.y + 34, 1.4f, 0, 1);
+            UiText(UI_BOLD, 18, h.x + 16, h.y + 26, COL_TEXT, "Chat general", UI_LEFT);
+            ChatLast(text, sizeof(text));
+            UiTextFit(UI_REGULAR, 15, h.w - 32, text[0] ? text : L("El de LAIKA 64"), fit, sizeof(fit));
+            UiText(UI_REGULAR, 15, h.x + 16, h.y + 72, D3DCOLOR_ARGB(255, 225, 232, 250), fit, UI_LEFT);
+            UiText(UI_REGULAR, 12, h.x + 16, h.y + h.h - 18, D3DCOLOR_ARGB(220, 255, 255, 255), "El mismo chat de LAIKA 64", UI_LEFT);
+        }
+        else if (h.kind == HT_SOC || h.kind == HT_ACCOUNT)
+        {
+            // a tab of LAIKA Online's page, or the account
+            static const D3DCOLOR cols[SOC_COUNT] = { D3DCOLOR_ARGB(255, 50, 120, 210), D3DCOLOR_ARGB(255, 200, 60, 110), D3DCOLOR_ARGB(255, 40, 150, 110), 0, 0,
+                                                      D3DCOLOR_ARGB(255, 200, 140, 40), D3DCOLOR_ARGB(255, 36, 40, 56) };
+            static const unsigned char icons[SOC_COUNT] = { UI_ICON_CHAT, UI_ICON_PERSON, UI_ICON_FRIENDS, 0, 0, UI_ICON_TROPHY, UI_ICON_CROSSHAIR };
+            static const char *const names[SOC_COUNT] = { "Bandeja", "Solicitudes", "Amigos", "", "", "Ranking", "Buscar jugador" };
+            const D3DCOLOR col = h.kind == HT_ACCOUNT ? D3DCOLOR_ARGB(255, 36, 40, 56) : cols[h.arg];
+            AccountInfo acc;
+            int unread, req, frOn, fr;
+            AccountGet(&acc);
+            SocialCounts(&unread, &req, &frOn, &fr);
+            UiRoundRect(h.x, h.y, h.w, h.h, 0, col, col);
+            UiSetScale(h.x + 30, h.y + 32, 1.2f);
+            LLIcon(h.kind == HT_ACCOUNT ? UI_ICON_PERSON : icons[h.arg], h.x + 30, h.y + 32, COL_TEXT);
+            UiSetScale(0, 0, 1);
+            text[0] = 0;
+            if (h.kind == HT_ACCOUNT) _snprintf(text, sizeof(text) - 1, "%s", acc.linked ? acc.name : L("Sin vincular"));
+            else if (!acc.linked) _snprintf(text, sizeof(text) - 1, "%s", L("Vincula tu cuenta"));
+            else if (h.arg == SOC_INBOX) { if (unread) _snprintf(text, sizeof(text) - 1, L("%d sin leer"), unread); else _snprintf(text, sizeof(text) - 1, "%s", L("Tus mensajes")); }
+            else if (h.arg == SOC_REQ) { if (req) _snprintf(text, sizeof(text) - 1, "%d", req); else _snprintf(text, sizeof(text) - 1, "%s", L("Ninguna")); }
+            else if (h.arg == SOC_FRIENDS && frOn >= 0) _snprintf(text, sizeof(text) - 1, L("%d en l\xC3\xAD" "nea"), frOn);
+            else if (h.arg == SOC_RANK) _snprintf(text, sizeof(text) - 1, "%s", L("Semana, total y m\xC3\xA1s jugados"));
+            else if (h.arg == SOC_SEARCH) _snprintf(text, sizeof(text) - 1, "%s", L("Perfil, mensaje, agregar"));
+            text[sizeof(text) - 1] = 0;
+            UiText(UI_BOLD, 17, h.x + 14, h.y + h.h - (text[0] ? 38 : 22), COL_TEXT, h.kind == HT_ACCOUNT ? "Mi cuenta" : names[h.arg], UI_LEFT);
+            if (text[0]) UiText(UI_REGULAR, 12, h.x + 14, h.y + h.h - 16, D3DCOLOR_ARGB(235, 255, 255, 255), text, UI_LEFT);
+            if (h.kind == HT_SOC && ((h.arg == SOC_INBOX && unread) || (h.arg == SOC_REQ && req)))
+                UiCircle(h.x + h.w - 18, h.y + 18, 7, D3DCOLOR_ARGB(255, 255, 92, 130));
+        }
+        else if (h.kind == HT_WX)
+        {
+            // another city: its weather now
+            static WeatherCity wc[WEATHER_MAX_CITIES];
+            const int n = WeatherGet(wc);
+            if (h.arg == 0x100)
+            {
+                // Inicio's (proto_online_clima 3): the sky of now behind, the weather's icon moving, the temperature big
+                const WeatherCity *wcc = n ? &wc[0] : NULL;
+                const int day = wcc && wcc->ok ? wcc->isDay : 0;
+                char fit[64];
+                // (one background day and night: the weather's own icon says what it is; the stars only at night)
+                UiRoundRect(h.x, h.y, h.w, h.h, 0, D3DCOLOR_ARGB(255, 20, 28, 48), D3DCOLOR_ARGB(255, 34, 52, 92));
+                if (!day)
+                {
+                    static const float sx[6] = { 0.16f, 0.62f, 0.38f, 0.86f, 0.24f, 0.70f }, sy[6] = { 0.16f, 0.26f, 0.44f, 0.14f, 0.60f, 0.52f };
+                    int k2;
+                    for (k2 = 0; k2 < 6; k2++)
+                        UiCircle(h.x + h.w * sx[k2], h.y + h.h * sy[k2], 1.5f, D3DCOLOR_ARGB((int)(150 + 90 * sinf(UiTime() * 1.3f + k2)), 225, 232, 255));
+                }
+                if (wcc && wcc->ok)
+                {
+                    WeatherIconAnim(wcc->code, wcc->isDay, h.x + h.w - 44, h.y + 46, 20, 1.0f, UiTime(), 1.0f);
+                    WeatherTempDraw(UI_REGULAR, 48, h.x + 14, h.y + h.h - 64, COL_TEXT, wcc->temp, UI_LEFT);
+                    _snprintf(fit, sizeof(fit) - 1, "%s  " UI_CH_MIDDOT "  %s", wcc->name, day ? L("d\xC3\xAD" "a") : L("noche"));
+                }
+                else _snprintf(fit, sizeof(fit) - 1, "%s", L("Clima"));
+                fit[sizeof(fit) - 1] = 0;
+                UiText(UI_REGULAR, 13, h.x + 14, h.y + h.h - 18, D3DCOLOR_ARGB(255, 215, 224, 240), fit, UI_LEFT);
+            }
+            else
+            {
+            UiRoundRect(h.x, h.y, h.w, h.h, 0, D3DCOLOR_ARGB(255, 18, 110, 140), D3DCOLOR_ARGB(255, 14, 80, 110));
+            if (h.arg < n)
+            {
+                const WeatherCity *wcc = &wc[h.arg];
+                char fit[64];
+                if (h.h > 200)
+                {
+                    // Inicio's (big): the icon moving and the temperature large, "Clima" and the city under them
+                    if (wcc->ok)
+                    {
+                        WeatherIconAnim(wcc->code, wcc->isDay, h.x + h.w * 0.5f - 52, h.y + h.h * 0.42f, 30, 1.0f, UiTime(), 1.0f);
+                        WeatherTempDraw(UI_REGULAR, 56, h.x + h.w * 0.5f, h.y + h.h * 0.42f, COL_TEXT, wcc->temp, UI_LEFT);
+                    }
+                    _snprintf(fit, sizeof(fit) - 1, "%s  " UI_CH_MIDDOT "  %s", L("Clima"), wcc->name);
+                    fit[sizeof(fit) - 1] = 0;
+                    UiText(UI_REGULAR, 18, h.x + 14, h.y + h.h - 22, COL_TEXT, fit, UI_LEFT);
+                }
+                else
+                {
+                    if (wcc->ok)
+                    {
+                        WeatherIcon(wcc->code, wcc->isDay, h.x + 36, h.y + 44, 16, 1.0f);
+                        WeatherTempDraw(UI_BOLD, 30, h.x + h.w - 14, h.y + 44, COL_TEXT, wcc->temp, UI_RIGHT);
+                    }
+                    UiTextFit(UI_BOLD, 16, h.w - 28, wcc->name, fit, sizeof(fit));
+                    UiText(UI_BOLD, 16, h.x + 14, h.y + h.h - 22, COL_TEXT, fit, UI_LEFT);
+                }
+            }
+        }
+        }
+        else if (h.kind == HT_MEDIA)
+        {
+            // a part of LAIKA Media
+            static const D3DCOLOR cols[MT_COUNT] = { D3DCOLOR_ARGB(255, 40, 40, 52), D3DCOLOR_ARGB(255, 58, 104, 214), D3DCOLOR_ARGB(255, 206, 62, 110),
+                                                     D3DCOLOR_ARGB(255, 60, 70, 90), D3DCOLOR_ARGB(255, 124, 74, 196) };
+            static const unsigned char icons[MT_COUNT] = { UI_ICON_SCREEN, UI_ICON_PLAY, UI_ICON_MUSIC, UI_ICON_SAVE, UI_ICON_HEART };
+            static const char *const names[MT_COUNT] = { "Pluto TV", "TV en vivo", "Radio", "Mis archivos", "Para ti" };
+            static const char *const subs[MT_COUNT] = { "Canales gratis", "Canales del mundo", "Emisoras en vivo", "Tus v\xC3\xAD" "deos y m\xC3\xBAsica",
+                                                        "Pel\xC3\xAD" "culas, series y m\xC3\xA1s" };
+            UiRoundRect(h.x, h.y, h.w, h.h, 0, cols[h.arg], cols[h.arg]);
+            UiSetScale(h.x + h.w * 0.5f, h.y + 54, 1.6f);
+            LLIcon(icons[h.arg], h.x + h.w * 0.5f, h.y + 54, COL_TEXT);
+            UiSetScale(0, 0, 1);
+            UiText(UI_BOLD, 16, h.x + 14, h.y + h.h - 34, COL_TEXT, names[h.arg], UI_LEFT);
+            UiText(UI_REGULAR, 12, h.x + 14, h.y + h.h - 14, D3DCOLOR_ARGB(235, 255, 255, 255), subs[h.arg], UI_LEFT);
+        }
+        else if (h.arg == 3)
+        {
+            // Inicio's (proto_minimal 1): two people in thin lines, how many are on big, "LAIKA Online" at the foot; a
+            // small pink dot when something waits (messages, requests)
+            const float ix = h.x + 40, iy = h.y + 50;
+            UiRoundRect(h.x, h.y, h.w, h.h, 0, D3DCOLOR_ARGB(255, 30, 36, 52), D3DCOLOR_ARGB(255, 20, 24, 36));
+            UiRoundRing(ix - 18, iy - 18, 18, 18, 9, 2, COL_TEXT);   // (the front one: its head and shoulders)
+            thin_arc(ix - 9, iy + 22, 17, 200, 340, 2, COL_TEXT);
+            UiRoundRing(ix + 6, iy - 13, 14, 14, 7, 2, COL_TEXT);    // (the one behind)
+            thin_arc(ix + 14, iy + 15, 13, 225, 330, 2, COL_TEXT);
+            if (SocialPending()) UiCircle(h.x + h.w - 16, h.y + 18, 4, D3DCOLOR_ARGB(255, 255, 92, 130));
+            if (s_band.ok)
+            {
+                _snprintf(text, sizeof(text) - 1, "%d", s_band.online);
+                text[sizeof(text) - 1] = 0;
+                {
+                    const float nw = UiText(UI_REGULAR, 40, h.x + 14, h.y + h.h - 58, COL_TEXT, text, UI_LEFT);
+                    UiText(UI_REGULAR, 13, h.x + 22 + nw, h.y + h.h - 52, D3DCOLOR_ARGB(255, 150, 225, 160), "en l\xC3\xAD" "nea", UI_LEFT);
+                }
+            }
+            else UiText(UI_REGULAR, 13, h.x + 14, h.y + h.h - 56, COL_DIM, "Conectando" UI_CH_ELLIPSIS, UI_LEFT);
+            UiText(UI_REGULAR, 13, h.x + 14, h.y + h.h - 18, COL_DIM, "LAIKA Online", UI_LEFT);
+        }
+        else if (h.arg == 2)
+        {
+            // LAIKA Online across (Inicio): how many, then three of them side by side
+            int u;
+            const float uw = (h.w - 36) / 3;
+            UiRoundRect(h.x, h.y, h.w, h.h, 0, D3DCOLOR_ARGB(235, 22, 26, 38), D3DCOLOR_ARGB(235, 18, 21, 32));
+            UiText(UI_BOLD, 19, h.x + 18, h.y + 26, COL_TEXT, "LAIKA Online", UI_LEFT);
+            social_dot(h.x + h.w - 14, h.y + 26);
+            if (s_band.ok) _snprintf(text, sizeof(text) - 1, L("%d en l\xC3\xAD" "nea  " UI_CH_MIDDOT "  %d salas"), s_band.online, s_band.roomCount);
+            else _snprintf(text, sizeof(text) - 1, "%s", L("Conectando" UI_CH_ELLIPSIS));
+            text[sizeof(text) - 1] = 0;
+            UiCircle(h.x + 22, h.y + 54, 4, s_band.ok ? COL_GREEN : COL_DIM);
+            UiText(UI_REGULAR, 13, h.x + 32, h.y + 54, COL_DIM, text, UI_LEFT);
+            for (u = 0; s_band.ok && u < s_band.users && u < 3; u++)
+            {
+                const OnlineUser &ou = s_band.user[u];
+                const float ux = h.x + 18 + u * uw, uy = h.y + h.h - 32;
+                LLAvatar(ux + 16, uy, 16, ou.avatar, ou.name);
+                UiCircle(ux + 28, uy + 11, 4, COL_GREEN);
+                UiTextFit(UI_BOLD, 13, uw - 48, ou.name, text, sizeof(text));
+                UiText(UI_BOLD, 13, ux + 40, uy - 8, COL_TEXT, text, UI_LEFT);
+                UiTextFit(UI_REGULAR, 11, uw - 48, ou.status[0] ? ou.status : ou.inRoom ? L("En una sala") : L("En el lobby"), text, sizeof(text));
+                UiText(UI_REGULAR, 11, ux + 40, uy + 10, ou.status[0] ? COL_PLAYING : COL_DIM, text, UI_LEFT);
+            }
+            if (s_band.ok && !s_band.users) UiText(UI_REGULAR, 13, h.x + 18, h.y + h.h - 30, COL_DIM, "Nadie conectado ahora", UI_LEFT);
+        }
+        else if (h.arg == 1)
+        {
+            // LAIKA Online big: who is on and what they play
+            int u;
+            UiRoundRect(h.x, h.y, h.w, h.h, 0, D3DCOLOR_ARGB(240, 22, 26, 38), D3DCOLOR_ARGB(240, 18, 21, 32));
+            UiText(UI_BOLD, 26, h.x + 22, h.y + 32, COL_TEXT, "LAIKA Online", UI_LEFT);
+            social_dot(h.x + h.w - 18, h.y + 32);
+            if (s_band.ok) _snprintf(text, sizeof(text) - 1, L("%d en l\xC3\xAD" "nea  " UI_CH_MIDDOT "  %d salas  " UI_CH_MIDDOT "  %d partidas"), s_band.online, s_band.roomCount, s_band.gameCount);
+            else _snprintf(text, sizeof(text) - 1, "%s", L("Conectando" UI_CH_ELLIPSIS));
+            text[sizeof(text) - 1] = 0;
+            UiCircle(h.x + 26, h.y + 62, 4, s_band.ok ? COL_GREEN : COL_DIM);
+            UiText(UI_REGULAR, 14, h.x + 38, h.y + 62, COL_DIM, text, UI_LEFT);
+            for (u = 0; s_band.ok && u < s_band.users && u < 5; u++)
+            {
+                const OnlineUser &ou = s_band.user[u];
+                const float uy = h.y + 112 + u * 58.0f;
+                LLAvatar(h.x + 44, uy, 18, ou.avatar, ou.name);
+                UiCircle(h.x + 57, uy + 13, 5, COL_GREEN);
+                UiTextFit(UI_BOLD, 15, h.w - 100, ou.name, text, sizeof(text));
+                UiText(UI_BOLD, 15, h.x + 74, uy - 9, COL_TEXT, text, UI_LEFT);
+                UiTextFit(UI_REGULAR, 13, h.w - 100, ou.status[0] ? ou.status : ou.inRoom ? L("En una sala") : L("En el lobby"), text, sizeof(text));
+                UiText(UI_REGULAR, 13, h.x + 74, uy + 11, ou.status[0] ? COL_PLAYING : COL_DIM, text, UI_LEFT);
+            }
+            if (s_band.ok && !s_band.users) UiText(UI_REGULAR, 15, h.x + 22, h.y + 120, COL_DIM, "Nadie conectado ahora", UI_LEFT);
+            UiRoundRect(h.x + 22, h.y + h.h - 50, h.w - 44, 32, 16, D3DCOLOR_ARGB(255, 40, 60, 110), D3DCOLOR_ARGB(255, 40, 60, 110));
+            UiText(UI_BOLD, 14, h.x + h.w * 0.5f, h.y + h.h - 34, COL_TEXT, "A  Ver todo en LAIKA Online", UI_CENTER);
+        }
+        else
+        {
+            // LAIKA Online: how many are on, who
+            UiRoundRect(h.x, h.y, h.w, h.h, 0, D3DCOLOR_ARGB(240, 22, 26, 38), D3DCOLOR_ARGB(240, 18, 21, 32));
+            UiText(UI_BOLD, 16, h.x + 14, h.y + 24, COL_TEXT, "LAIKA Online", UI_LEFT);
+            social_dot(h.x + h.w - 12, h.y + 24);
+            if (s_band.ok) _snprintf(text, sizeof(text) - 1, L("%d en l\xC3\xAD" "nea"), s_band.online);
+            else _snprintf(text, sizeof(text) - 1, "%s", L("Conectando" UI_CH_ELLIPSIS));
+            text[sizeof(text) - 1] = 0;
+            UiCircle(h.x + 18, h.y + 48, 4, s_band.ok ? COL_GREEN : COL_DIM);
+            UiText(UI_REGULAR, 12, h.x + 28, h.y + 48, COL_DIM, text, UI_LEFT);
+            if (s_band.ok && s_band.users)
+            {
+                const OnlineUser &ou = s_band.user[0];
+                LLAvatar(h.x + 30, h.y + 98, 16, ou.avatar, ou.name);
+                UiTextFit(UI_BOLD, 13, h.w - 64, ou.name, text, sizeof(text));
+                UiText(UI_BOLD, 13, h.x + 54, h.y + 90, COL_TEXT, text, UI_LEFT);
+                UiTextFit(UI_REGULAR, 11, h.w - 64, ou.status[0] ? ou.status : ou.inRoom ? L("En una sala") : L("En el lobby"), text, sizeof(text));
+                UiText(UI_REGULAR, 11, h.x + 54, h.y + 108, COL_DIM, text, UI_LEFT);
+            }
+        }
+        shift_pop();
+        if (k == s_pivTile)
+        {
+            float gx = h.x, gy = h.y, gw = h.w, gh = h.h;
+            GlideRect(0x85, &gx, &gy, &gw, &gh);
+            tile_ring(gx, gy, gw, gh);
+        }
+    }
+}
+
+static int home_input_x360(IDirect3DDevice9 *dev, WORD b)
+{
+    HomeTile t[PIV_TILES];
+    int pv[PIV_MAX], pn = piv_list(pv), n;
+    if (b & (XINPUT_GAMEPAD_LEFT_SHOULDER | XINPUT_GAMEPAD_RIGHT_SHOULDER))
+    {
+        s_pivSel = (s_pivSel + ((b & XINPUT_GAMEPAD_RIGHT_SHOULDER) ? 1 : pn - 1)) % pn;
+        s_pivTile = 0;
+        s_pivScroll = 0;
+        s_pivSlideDir = (b & XINPUT_GAMEPAD_RIGHT_SHOULDER) ? 1 : -1;
+        s_pivSlideAt = UiTime();
+        view_enter();
+        xb_audio_ui_sound(XB_SFX_TAB);
+        return SCR_HOME;
+    }
+    n = piv_layout(t);
+    if (s_pivTile >= n) s_pivTile = n - 1;
+    {
+        // (the row's tiles where they are on screen: tiles_move compares places)
+        int k;
+        for (k = 0; k < n; k++) t[k].x -= s_pivScroll;
+    }
+    if (b & XINPUT_GAMEPAD_DPAD_RIGHT) s_pivTile = tiles_move(t, n, s_pivTile, 1, 0);
+    if (b & XINPUT_GAMEPAD_DPAD_LEFT) s_pivTile = tiles_move(t, n, s_pivTile, -1, 0);
+    if (b & XINPUT_GAMEPAD_DPAD_DOWN) s_pivTile = tiles_move(t, n, s_pivTile, 0, 1);
+    if (b & XINPUT_GAMEPAD_DPAD_UP) s_pivTile = tiles_move(t, n, s_pivTile, 0, -1);
+    switch (t[s_pivTile].kind)
+    {
+    case HT_GAME:
+    {
+        Game *g = &s_games[t[s_pivTile].arg];
+        if (b & XINPUT_GAMEPAD_A) { launch(dev, g); return SCR_HOME; }
+        if (b & XINPUT_GAMEPAD_Y) return home_details(g);
+        return SCR_HOME;
+    }
+    case HT_ONLINE:
+    case HT_CHATT:
+    case HT_SOC:
+    case HT_ACCOUNT:
+        // LAIKA Online's page: on the tab the tile is (the small one on Inicio: where it was left)
+        if (!(b & XINPUT_GAMEPAD_A)) return SCR_HOME;
+        if (t[s_pivTile].kind == HT_CHATT) SocialWantTab(SOC_CHAT);
+        else if (t[s_pivTile].kind == HT_SOC) SocialWantTab(t[s_pivTile].arg);
+        else if (t[s_pivTile].kind == HT_ONLINE && (t[s_pivTile].arg == 1 || t[s_pivTile].arg == 3)) SocialWantTab(SOC_ONLINE);
+        else if (t[s_pivTile].kind == HT_ACCOUNT) OnlineOpenAccount(0);
+        OnlineRefresh();
+        s_toolBack = SCR_HOME;
+        return SCR_ONLINE;
+    case HT_WX: if (b & XINPUT_GAMEPAD_A) { WeatherScreenOpen(); s_toolBack = SCR_HOME; return SCR_WEATHER; } return SCR_HOME;
+    case HT_MEDIA:
+        if (!(b & XINPUT_GAMEPAD_A)) return SCR_HOME;
+        s_toolBack = SCR_HOME;
+        if (t[s_pivTile].arg == MT_FILES) { FilesScreenOpen(); return SCR_FILES; }
+        HubScreenOpen();   // (TV's and the radio's B go back to LAIKA Media, then B home)
+        if (t[s_pivTile].arg == MT_PLUTO || t[s_pivTile].arg == MT_TV) { TvScreenOpenMode(t[s_pivTile].arg == MT_PLUTO); return SCR_TV; }
+        if (t[s_pivTile].arg == MT_RADIO) { RadioScreenOpen(); return SCR_RADIO; }
+        return SCR_HUB;
+    case HT_ALL: if (b & XINPUT_GAMEPAD_A) { home_open_tab(t[s_pivTile].arg); return SCR_LIBRARY; } return SCR_HOME;
+    case HT_FAVS: if (b & XINPUT_GAMEPAD_A) { home_open_tab(TAB_FAV); return SCR_LIBRARY; } return SCR_HOME;
+    case HT_SEARCH: if (b & XINPUT_GAMEPAD_A) { search_open(); s_toolBack = SCR_HOME; return SCR_SEARCH; } return SCR_HOME;
+    }
+    if (!(b & XINPUT_GAMEPAD_A)) return SCR_HOME;
+    return home_open_dock(t[s_pivTile].arg);
 }
 
 // The game the home's background shows: the chosen one in "Canales", else the one played last.
@@ -5548,27 +6742,37 @@ static void home_draw(void)
     case HOME_LIST: home_draw_list(); break;
     case HOME_CHANNELS: home_draw_channels(); break;
     case HOME_TILES: home_draw_tiles(); break;
+    case HOME_X360: home_draw_x360(); break;
     default: home_draw_greet(); break;
     }
     if (q < 1) shift_pop();
+    if (!g_settings.homeHints) return;   // (the buttons hidden: START > Interfaz)
     _snprintf(right, sizeof(right) - 1, L("Inicio: %s"), L(s_homeStyleNames[g_settings.homeStyle]));
     right[sizeof(right) - 1] = 0;
     if (g_settings.homeStyle == HOME_CHANNELS)
     {
-        DrawFooter(chan_game(0) ? "A:Jugar|Y:Detalles|RB:Biblioteca|BACK:Estilo|START:Ajustes" : "A:Abrir|RB:Biblioteca|BACK:Estilo|START:Ajustes", right);
+        DrawFooter(chan_game(0) ? "A:Jugar|Y:Detalles|BACK:Estilo|START:Ajustes" : "A:Abrir|BACK:Estilo|START:Ajustes", right);
         return;
     }
     if (g_settings.homeStyle == HOME_TILES)
     {
         HomeTile t[16];
         const int n = tiles_layout(t);
-        DrawFooter(n && s_tileSel < n && t[s_tileSel].kind == HT_GAME ? "A:Jugar|Y:Detalles|RB:Biblioteca|BACK:Estilo|START:Ajustes" :
-                   "A:Abrir|RB:Biblioteca|BACK:Estilo|START:Ajustes", right);
+        DrawFooter(n && s_tileSel < n && t[s_tileSel].kind == HT_GAME ? "A:Jugar|Y:Detalles|BACK:Estilo|START:Ajustes" :
+                   "A:Abrir|BACK:Estilo|START:Ajustes", right);
+        return;
+    }
+    if (g_settings.homeStyle == HOME_X360)
+    {
+        HomeTile t[PIV_TILES];
+        const int n = piv_layout(t);
+        DrawFooter(n && s_pivTile < n && t[s_pivTile].kind == HT_GAME ? "A:Jugar|Y:Detalles|LB/RB:Pesta\xC3\xB1" "as|BACK:Estilo|START:Ajustes" :
+                   "A:Abrir|LB/RB:Pesta\xC3\xB1" "as|BACK:Estilo|START:Ajustes", right);
         return;
     }
     if ((g_settings.homeStyle == HOME_CLOCK || g_settings.homeStyle == HOME_GREET) && home_game())
-        DrawFooter("A:Abrir|X:Seguir jugando|RB:Biblioteca|BACK:Estilo|START:Ajustes", right);
-    else DrawFooter("A:Abrir|DPAD:Elegir|RB:Biblioteca|BACK:Estilo|START:Ajustes", right);
+        DrawFooter("A:Abrir|X:Seguir jugando|BACK:Estilo|START:Ajustes", right);
+    else DrawFooter("A:Abrir|DPAD:Elegir|BACK:Estilo|START:Ajustes", right);
 }
 
 // The home's buttons: the screen to go to (SCR_HOME: stay).
@@ -5577,6 +6781,7 @@ static int home_input(IDirect3DDevice9 *dev, WORD b)
     if (b & XINPUT_GAMEPAD_BACK)
     {
         char text[48];
+        if (g_settings.viewLock) { Toast("Las vistas est\xC3\xA1n bloqueadas (START > Interfaz)"); return SCR_HOME; }
         g_settings.homeStyle = (g_settings.homeStyle + 1) % HOME_COUNT;
         SettingsSave(&g_settings);
         s_homeStyleAt = UiTime();
@@ -5586,9 +6791,9 @@ static int home_input(IDirect3DDevice9 *dev, WORD b)
         Toast(text);
         return SCR_HOME;
     }
-    if (b & XINPUT_GAMEPAD_RIGHT_SHOULDER) { home_open_tab(TAB_ALL); return SCR_LIBRARY; }
     if (g_settings.homeStyle == HOME_CHANNELS) return home_input_channels(dev, b);
     if (g_settings.homeStyle == HOME_TILES) return home_input_tiles(dev, b);
+    if (g_settings.homeStyle == HOME_X360) return home_input_x360(dev, b);
     if ((b & XINPUT_GAMEPAD_X) && (g_settings.homeStyle == HOME_CLOCK || g_settings.homeStyle == HOME_GREET))
     {
         Game *last = home_game();
@@ -5602,16 +6807,6 @@ static int home_input(IDirect3DDevice9 *dev, WORD b)
         if ((b & (XINPUT_GAMEPAD_DPAD_RIGHT | XINPUT_GAMEPAD_DPAD_DOWN)) && j + 1 < dn) s_homeSel = dv[j + 1];
         if ((b & (XINPUT_GAMEPAD_DPAD_LEFT | XINPUT_GAMEPAD_DPAD_UP)) && j > 0) s_homeSel = dv[j - 1];
     }
-    if (b & XINPUT_GAMEPAD_BACK)
-    {
-        char text[48];
-        g_settings.homeStyle = (g_settings.homeStyle + 1) % HOME_COUNT;
-        SettingsSave(&g_settings);
-        _snprintf(text, sizeof(text) - 1, L("Inicio: %s"), L(s_homeStyleNames[g_settings.homeStyle]));
-        text[sizeof(text) - 1] = 0;
-        Toast(text);
-    }
-    if (b & XINPUT_GAMEPAD_RIGHT_SHOULDER) { home_open_tab(TAB_ALL); return SCR_LIBRARY; }
     if (!(b & XINPUT_GAMEPAD_A)) return SCR_HOME;
     return home_open_dock(s_homeSel);
 }
@@ -5837,6 +7032,109 @@ static void draw_disc_pop(void)
     DrawFooter("A:Elegir|Y:Expulsar|B:Cerrar", NULL);
 }
 
+// The updater's plugin (laika_plugin.xex.avail): asked about once, over every screen (proto_plugin_ranking 1). A on
+// "Activar" puts it in place and loads it now; "Ahora no" leaves it for Ajustes > Consola > Plugin de LAUNCH.
+#define PLUGIN_ASKED "game:\\data\\plugin_offer.txt"
+static int s_plugOffer, s_plugOfferSel;
+
+void PluginActivate(void)
+{
+    HANDLE dl = NULL;
+    if (GetFileAttributesA(PLUGIN_FILE ".avail") == (DWORD)-1) return;
+    DeleteFileA(PLUGIN_FILE);
+    if (!MoveFileA(PLUGIN_FILE ".avail", PLUGIN_FILE)) { Toast("No se pudo activar el plugin"); return; }
+    DeleteFileA(PLUGIN_MARK);
+    plugin_load();
+    if (PluginLoadedAny()) Toast("Plugin activado: pulsa el bot\xC3\xB3n Xbox para verlo en la gu\xC3\xAD" "a");
+    else if (!(XexGetModuleHandle("launch.xex", &dl) >= 0 && dl)) Toast("Plugin activado: necesita DashLaunch para cargarse");
+    else Toast("Plugin activado: se carga al reiniciar la consola");
+}
+
+static void plug_offer_check(void)
+{
+    s_plugOffer = GetFileAttributesA(PLUGIN_FILE ".avail") != (DWORD)-1 && GetFileAttributesA(PLUGIN_ASKED) == (DWORD)-1 &&
+                  GetFileAttributesA(PLUGIN_FILE) == (DWORD)-1;
+    s_plugOfferSel = 0;
+}
+
+static void plug_offer_input(WORD b)
+{
+    FILE *f;
+    if (b & (XINPUT_GAMEPAD_DPAD_LEFT | XINPUT_GAMEPAD_DPAD_RIGHT)) s_plugOfferSel ^= 1;
+    if (!(b & (XINPUT_GAMEPAD_A | XINPUT_GAMEPAD_B))) return;
+    CreateDirectoryA("game:\\data", NULL);
+    if ((f = fopen(PLUGIN_ASKED, "w")) != NULL) { fputs((b & XINPUT_GAMEPAD_A) && !s_plugOfferSel ? "1\n" : "0\n", f); fclose(f); }
+    s_plugOffer = 0;
+    if ((b & XINPUT_GAMEPAD_A) && !s_plugOfferSel) PluginActivate();
+    else Toast("Puedes activarlo en Ajustes > Consola > Plugin de LAUNCH");
+}
+
+static void plug_offer_draw(void)
+{
+    static const char *const head[3] = { "Temperaturas en la gu\xC3\xAD" "a", "LAIKA Online en la gu\xC3\xAD" "a", "Tus horas en juegos de Xbox 360" };
+    static const char *const sub[3] = { "CPU, GPU, RAM y chasis en \xC2\xBA" "C y \xC2\xBA" "F", "Qui\xC3\xA9n est\xC3\xA1 en l\xC3\xAD" "nea, sin salir del juego",
+                                        "Para el ranking global (Social > Ranking)" };
+    static const char *const rows[5] = { "Inicio de Xbox", "Iniciar sesi\xC3\xB3n", "Crear perfil", "Abrir la bandeja", "LAIKA Online" };
+    char text[96];
+    int k;
+    const float px = 250, py = 110, pw = 780, ph = 500, gx = px + 30, gy = py + 110;
+    if (!s_plugOffer) return;
+    UiRect(-HOME_BLEED, -HOME_BLEED, UI_WIDTH + HOME_BLEED * 2, UI_HEIGHT + HOME_BLEED * 2, D3DCOLOR_ARGB(190, 6, 7, 12));
+    UiRoundRect(px, py, pw, ph, 22, D3DCOLOR_ARGB(255, 30, 33, 44), D3DCOLOR_ARGB(255, 22, 24, 33));   // (opaque: nothing behind shows)
+    UiRoundRing(px, py, pw, ph, 22, 1, D3DCOLOR_ARGB(70, 255, 255, 255));
+    // a plug: its body and two prongs, in a round badge
+    UiCircle(px + 52, py + 58, 26, D3DCOLOR_ARGB(255, 36, 42, 66));
+    UiRoundRect(px + 42, py + 54, 20, 16, 4, D3DCOLOR_ARGB(255, 120, 200, 60), D3DCOLOR_ARGB(255, 120, 200, 60));
+    UiRect(px + 46, py + 44, 3, 10, D3DCOLOR_ARGB(255, 120, 200, 60));
+    UiRect(px + 55, py + 44, 3, 10, D3DCOLOR_ARGB(255, 120, 200, 60));
+    UiRect(px + 51, py + 70, 3, 8, D3DCOLOR_ARGB(255, 120, 200, 60));
+    UiText(UI_BOLD, 26, px + 92, py + 48, COL_TEXT, "Nuevo: el plugin de LAUNCH", UI_LEFT);
+    _snprintf(text, sizeof(text) - 1, L("LAIKA Launch %s lo trae listo para usar"), H64_VERSION_STRING);
+    text[sizeof(text) - 1] = 0;
+    UiText(UI_REGULAR, 14, px + 92, py + 76, COL_DIM, text, UI_LEFT);
+    // the Guide as it looks with it: a little picture of it
+    UiRoundRect(gx, gy, 330, 172, 6, D3DCOLOR_ARGB(255, 222, 226, 230), D3DCOLOR_ARGB(255, 200, 204, 210));
+    UiRect(gx, gy, 330, 18, D3DCOLOR_ARGB(255, 30, 32, 38));
+    UiText(UI_BOLD, 11, gx + 10, gy + 9, COL_TEXT, "Gu\xC3\xAD" "a Xbox", UI_LEFT);
+    for (k = 0; k < 5; k++)
+    {
+        const float y = gy + 24 + k * 20;
+        if (!k) UiRect(gx + 40, y, 250, 19, D3DCOLOR_ARGB(255, 16, 124, 16));
+        else UiRect(gx + 40, y + 19, 250, 1, D3DCOLOR_ARGB(255, 180, 184, 190));
+        UiText(UI_REGULAR, 11, gx + 48, y + 10, !k ? COL_TEXT : D3DCOLOR_ARGB(255, 40, 42, 48), rows[k], UI_LEFT);
+    }
+    UiCircle(gx + 270, gy + 24 + 4 * 20 + 10, 3, COL_GREEN);
+    UiText(UI_BOLD, 10, gx + 280, gy + 24 + 4 * 20 + 10, D3DCOLOR_ARGB(255, 40, 42, 48), "1", UI_LEFT);
+    for (k = 0; k < 4; k++)
+    {
+        static const char *const t[4] = { "CPU 54\xC2\xBA", "GPU 50\xC2\xBA", "RAM 47\xC2\xBA", "Chasis 33\xC2\xBA" };
+        const float x = gx + 44 + (k % 2) * 124, y = gy + 136 + (k / 2) * 16;
+        UiText(UI_REGULAR, 9, x, y, D3DCOLOR_ARGB(255, 60, 64, 72), t[k], UI_LEFT);
+        UiRect(x, y + 6, 110, 1, D3DCOLOR_ARGB(255, 16, 140, 16));
+    }
+    // what it brings
+    for (k = 0; k < 3; k++)
+    {
+        const float y = gy + 18 + k * 56;
+        UiCircle(px + 392, y, 5, COL_GREEN);
+        UiText(UI_BOLD, 16, px + 406, y, COL_TEXT, head[k], UI_LEFT);
+        UiText(UI_REGULAR, 12, px + 406, y + 21, COL_DIM, sub[k], UI_LEFT);
+    }
+    UiRoundRect(px + 30, py + 300, pw - 60, 62, 10, COL_PANEL2, COL_PANEL2);
+    UiText(UI_REGULAR, 13, px + 48, py + 320, COL_DIM, "Se carga al encender la consola (necesita DashLaunch). Los avisos dentro de los juegos siguen", UI_LEFT);
+    UiText(UI_REGULAR, 13, px + 48, py + 342, COL_DIM, "apagados. Puedes cambiarlo en Ajustes > Consola > Plugin de LAUNCH.", UI_LEFT);
+    for (k = 0; k < 2; k++)
+    {
+        const float bx = px + 30 + k * 370, by = py + 396;
+        const int sel = k == s_plugOfferSel;
+        const D3DCOLOR fill = sel ? D3DCOLOR_ARGB(255, 82, 120, 240) : D3DCOLOR_ARGB(255, 40, 44, 64);
+        if (sel) UiRoundRect(bx - 3, by - 3, 356, 56, 13, COL_TEXT, COL_TEXT);
+        UiRoundRect(bx, by, 350, 50, 11, fill, fill);
+        UiText(sel ? UI_BOLD : UI_REGULAR, 18, bx + 175, by + 25, COL_TEXT, k ? "Ahora no" : "Activar el plugin", UI_CENTER);
+    }
+    DrawFooter("A:Elegir|B:Ahora no", NULL);
+}
+
 // While the boot screen plays: what the home shows first made ready (as LAIKA 64's intro reads its list's pictures) -
 // the covers of the games played last and of each section's newest, the home game's background - so the home opens
 // with them there instead of filling in over its first seconds. Once a frame, before drawing.
@@ -5859,7 +7157,7 @@ static void boot_preload(IDirect3DDevice9 *dev)
             if (s_games[k].titleId) cover_ask(dev, s_games[k].titleId);
     }
     bg_update(home_bg_game(), 1);
-    if (g_settings.homeStyle == HOME_TILES && home_game()) art_want(home_game()->titleId);   // Mosaico's card
+    if ((g_settings.homeStyle == HOME_TILES || g_settings.homeStyle == HOME_X360) && home_game()) art_want(home_game()->titleId);   // Mosaico's card
     textures_take(dev);
 }
 
@@ -6092,6 +7390,8 @@ int __cdecl main()
     H64_INFO("[main] LAIKA Launch %s", H64_VERSION_STRING);
     MountDrives();
     NetForAllTitles();
+    plugin_load();
+    plug_offer_check();   // (a plugin the updater brought: asked about once)
     BackupApplyPending();   // a restore staged before the restart
 
     SettingsLoad(&g_settings);
@@ -6299,7 +7599,10 @@ int __cdecl main()
     FtpStart();
     OnlineStart();
     ChatStart();   // (the home's section shows its last message)
+    SocialStart();   // (the messages and requests: the LAIKA Online tile's dot, the notices)
     AccountStart();
+    Play360Collect(s_games);   // (the Xbox 360 games played since: their minutes for the ranking)
+    Play360Send();
     WeatherStart();
     UpdateCheckStart(H64_VERSION_STRING);   // GitHub's latest release, in the background
     SystemSetBackupFlush(backup_flush);
@@ -6321,6 +7624,20 @@ int __cdecl main()
         WORD b = UiInputPoll(&in);
         Game *g;
         OnlineSetWanted(screen == SCR_HOME || screen == SCR_ONLINE || screen == SCR_CHAT);
+        // nobody at the console: Social asks the server nothing (its database's daily reads are every player's)
+        SocialSetIdle(s_saver || GetTickCount() - s_lastInput > 20 * 60000);
+        SocialSetQuiet(quick_dnd());
+        plugin_settled();
+        {
+            // LAIKA Online's page opened or left: Social's reads follow it (faster while it shows)
+            static int onlineWas;
+            if ((screen == SCR_ONLINE) != onlineWas)
+            {
+                onlineWas = screen == SCR_ONLINE;
+                if (onlineWas) SocialScreenOpen();
+                else SocialScreenClose();
+            }
+        }
         static DWORD drawnAt;
         const int lean = UiDeviceLean();   // a video playing: the device the decoder's but to draw (see below)
         if (!lean)
@@ -6389,6 +7706,7 @@ int __cdecl main()
             b &= ~XINPUT_GAMEPAD_RIGHT_THUMB;
         }
 
+        if (s_plugOffer && !s_saver) { plug_offer_input(b); b = 0; }
         if (PinActive())
         {
             // the PIN asked: every button a digit; what it was asked for done once it is right
@@ -6431,7 +7749,8 @@ int __cdecl main()
             view_input(b);
             trigger_scroll();
             g = selected();
-            if (b & XINPUT_GAMEPAD_BACK)
+            if ((b & XINPUT_GAMEPAD_BACK) && g_settings.viewLock) Toast("Las vistas est\xC3\xA1n bloqueadas (START > Interfaz)");
+            else if (b & XINPUT_GAMEPAD_BACK)
             {
                 char text[64];
                 g_settings.view = (g_settings.view + 1) % VIEW_COUNT;
@@ -6479,6 +7798,23 @@ int __cdecl main()
                 if (want == GOWANT_TU) { TuScreenOpen(g); s_tuBack = SCR_DETAILS; screen = SCR_TU; UiFade(0.25f); }
                 else if (want == GOWANT_CONTENT) { ContentScreenOpen(g); screen = SCR_CONTENT; UiFade(0.25f); }
                 else if (want == GOWANT_INFO) s_detInfo = 1;
+                else if (want == GOWANT_DELETED && g)
+                {
+                    // its files gone: out of the library (saved), back where the details came from
+                    const int at = (int)(g - &s_games[0]);
+                    char t[160];
+                    _snprintf(t, sizeof(t) - 1, L("%s eliminado"), g->name);
+                    t[sizeof(t) - 1] = 0;
+                    remember_selection();
+                    if (at >= 0 && at < (int)s_games.size()) s_games.erase(s_games.begin() + at);
+                    GamesSave(s_games);
+                    build_view();
+                    if (s_searchIndexReady) search_index_build();
+                    Toast(t);
+                    screen = s_detBack;
+                    s_detBack = SCR_LIBRARY;
+                    UiFade(0.25f);
+                }
             }
             else if (!g || details_input(dev, g, b)) { screen = s_detBack; s_detBack = SCR_LIBRARY; }
             break;
@@ -6677,6 +8013,7 @@ int __cdecl main()
             if (cinema) cinema_back();
             UiZoomPush(1);
         }
+        if (screen == SCR_WEATHER) WeatherSkyDraw();   // (Clima's sky over the backdrop, under the header)
         if (screen != SCR_HOME && screen != SCR_SYSTEM && !(screen == SCR_TV && TvScreenFull()) && !(screen == SCR_HUB && HubScreenFull()))   // (Ajustes: its own logo and clock, as LAIKA 64's; a channel full screen)
         {
             char where[64];
@@ -6710,11 +8047,12 @@ int __cdecl main()
         quick_draw();
         music_bars();
         PinDraw();
+        plug_offer_draw();
         if (s_saver) { UiZoomPush(0); draw_saver(); UiZoomPush(1); }
         if (s_toast[0])
         {
             DWORD age = GetTickCount() - s_toastAt;
-            if (age < 2500) UiToast(s_toast, (float)age, 2500.0f);
+            if (age < 2500) draw_toast(age / 1000.0f, 2.5f);
             else s_toast[0] = 0;
         }
         boot_fly_draw();

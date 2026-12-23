@@ -4,12 +4,14 @@
 
 #include "ll_lang.h"
 #include "ll_lang_table.h"
+#include "xb_ui.h"
 
 static int s_lang = LANG_ES;
 static const char *const s_names[LANG_COUNT] = { "Espa\xC3\xB1ol", "English", "Portugu\xC3\xAAs", "Fran\xC3\xA7" "ais", "Deutsch", "Italiano",
                                                  "\xD0\xA0\xD1\x83\xD1\x81\xD1\x81\xD0\xBA\xD0\xB8\xD0\xB9",
-                                                 "\xEF\xBA\x8D\xEF\xBB\x9F\xEF\xBB\x8C\xEF\xBA\xAE\xEF\xBA\x91\xEF\xBB\xB4\xEF\xBA\x94" };
-static const char *const s_codes[LANG_COUNT] = { "es", "en", "pt", "fr", "de", "it", "ru", "ar" };
+                                                 "\xEF\xBA\x8D\xEF\xBB\x9F\xEF\xBB\x8C\xEF\xBA\xAE\xEF\xBA\x91\xEF\xBB\xB4\xEF\xBA\x94",
+                                                 "\xE7\xAE\x80\xE4\xBD\x93\xE4\xB8\xAD\xE6\x96\x87", "\xE7\xB9\x81\xE9\xAB\x94\xE4\xB8\xAD\xE6\x96\x87" };
+static const char *const s_codes[LANG_COUNT] = { "es", "en", "pt", "fr", "de", "it", "ru", "ar", "zh-cn", "zh-tw" };
 
 const char *L(const char *es)
 {
@@ -33,7 +35,11 @@ const char *L(const char *es)
 }
 
 int LangGet(void) { return s_lang; }
-void LangSet(int lang) { s_lang = lang >= 0 && lang < LANG_COUNT ? lang : LANG_ES; }
+void LangSet(int lang)
+{
+    s_lang = lang >= 0 && lang < LANG_COUNT ? lang : LANG_ES;
+    UiSetCjk(s_lang == LANG_ZH_TW);   // (the simplified glyphs otherwise: the language list shows both names)
+}
 
 int LangFromConsole(void)
 {
@@ -45,6 +51,8 @@ int LangFromConsole(void)
     case XC_LANGUAGE_GERMAN: return LANG_DE;
     case XC_LANGUAGE_ITALIAN: return LANG_IT;
     case XC_LANGUAGE_RUSSIAN: return LANG_RU;
+    case XC_LANGUAGE_SCHINESE: return LANG_ZH_CN;
+    case XC_LANGUAGE_TCHINESE: return LANG_ZH_TW;
     }
     return LANG_EN;
 }

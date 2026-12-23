@@ -1,5 +1,6 @@
 platform/xbox360/xb_ss_secret.h
 platform/xbox360/Release/
+platform/xbox360/plugin/Release/
 *.sdf
 ipch/
 *.suo

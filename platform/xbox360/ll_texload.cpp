@@ -391,7 +391,7 @@ static void load(const TexJob &j, TexResult *r)
         if (dxt_read(j.titleId, r)) { pak_put(j.titleId, r); return; }   // ready-made: nothing to read but the blocks
         px = CoverLoad(j.titleId, &w, &h);
     }
-    else if (j.kind == TEX_BACKGROUND || j.kind == TEX_FANART)
+    else if (j.kind == TEX_BACKGROUND || j.kind == TEX_FANART || j.kind == TEX_THUMB)
     {
         char file[128];
         bg_path(j.titleId, j.index, file, sizeof(file));
@@ -419,6 +419,16 @@ static void load(const TexJob &j, TexResult *r)
         if (cover) { px = h64_image_scale(cover, w, h, 16, 24); w = 16; h = 24; free(cover); }
     }
     if (!px) return;
+    if (j.kind == TEX_THUMB)
+    {
+        // a card's: small, then DXT1 as the covers (about 29 KB each)
+        unsigned char *small = h64_image_scale(px, w, h, 320, 180);
+        free(px);
+        if (!small) return;
+        px = small;
+        w = 320;
+        h = 180;
+    }
     if (j.kind == TEX_BACKGROUND && j.blur)
     {
         // blurred: made small (the GPU's filtering stretching it smooths it); small enough to stay RGBA

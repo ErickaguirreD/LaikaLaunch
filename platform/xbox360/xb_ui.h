@@ -65,6 +65,8 @@ float UiTime(void);
 void UiSetFont(int index);
 int UiFontCount(void);
 const char *UiFontName(int index);
+// Chinese characters' atlas (xb_ui_cjk.h): 1 the traditional one, 0 the simplified one; it changes at the next UiBegin.
+void UiSetCjk(int traditional);
 // Frames drawn so far (UiEnd calls): whether something was drawn in the frame
 // just before, whatever time a slow frame took.
 unsigned UiFrameCount(void);

@@ -7,6 +7,7 @@
 
 #include "ll_hub.h"
 #include "ll_common.h"
+#include "ll_dlplug.h"
 #include "ll_lang.h"
 #include "ll_avatars.h"
 #include "ll_files.h"
@@ -14,6 +15,7 @@
 #include "ll_fx.h"
 #include "ll_icons.h"
 #include "ll_online.h"
+#include "ll_social.h"
 #include "ll_account.h"
 #include "ll_ss.h"
 #include "xb_audio.h"
@@ -641,108 +643,210 @@ void OnlineOpenAccount(int profiles)
     if (profiles) prof_open();
 }
 
+// LAIKA Online's page: its account pages over it, else Social's tabs (ll_social.cpp), the players' list one of them.
 int OnlineScreenInput(WORD b)
 {
     if (s_profOpen) return prof_input(b);
     if (s_acctOpen) return acct_input(b);
+    return SocialScreenInput(b);
+}
+
+void OnlineScreenDraw(void)
+{
+    if (s_profOpen) { prof_draw(); return; }
+    if (s_acctOpen) { acct_draw(); return; }
+    SocialScreenDraw();
+}
+
+// Social's "En línea" tab (proto_enlinea B): the players - their country, what they play and for how long, the hours
+// they played, their time to the server - with the rooms and the games on the right. A on a player: a friendship asked,
+// or (a friend) a message.
+static void online_me(char *me, int size)
+{
+    AccountInfo acc;
+    AccountGet(&acc);
+    _snprintf(me, size - 1, "%s", acc.linked ? acc.name : "");
+    me[size - 1] = 0;
+}
+
+int OnlineTabInput(WORD b)
+{
     if (b & XINPUT_GAMEPAD_X) { s_acctOpen = 1; s_acctUnlink = 0; return 0; }
     OnlineGet(&s_on);
     if (b & XINPUT_GAMEPAD_DPAD_DOWN) { if (s_onSel + 1 < s_on.users) s_onSel++; }
     if (b & XINPUT_GAMEPAD_DPAD_UP) { if (s_onSel > 0) s_onSel--; }
     if (b & XINPUT_GAMEPAD_Y) { OnlineRefresh(); Toast("Actualizando" UI_CH_ELLIPSIS); }
-    if (b & XINPUT_GAMEPAD_A)
-        if (!LaunchLaika64()) Toast("LAIKA 64 no est\xC3\xA1 en la biblioteca");
+    if ((b & XINPUT_GAMEPAD_A) && s_onSel < s_on.users)
+    {
+        const char *name = s_on.user[s_onSel].name;
+        char me[24];
+        int fr;
+        online_me(me, sizeof(me));
+        if (!me[0]) { s_acctOpen = 1; s_acctUnlink = 0; return 0; }   // (not linked: its account first)
+        if (!_stricmp(name, me)) return 0;
+        fr = SocialFriendState(name);
+        if (fr == 1) SocialOpenChat(name);
+        else if (!fr) SocialAddFriend(name);
+    }
     return 0;
 }
 
-void OnlineScreenDraw(void)
+// "37 min", "1 h 05 min"
+static void online_since(int s, char *out, int size)
 {
-    char text[160];
-    int i, first;
+    const int m = s / 60;
+    if (m >= 60) _snprintf(out, size - 1, L("%d h %02d min"), m / 60, m % 60);
+    else _snprintf(out, size - 1, L("%d min"), m < 1 ? 1 : m);
+    out[size - 1] = 0;
+}
+
+#define PL_W 900.0f                 // (proto_salas2 L1-A: the players wide, the rooms and games narrow on the right)
+#define PL_R (48 + PL_W - 10)
+#define RX (48 + PL_W + 16)
+#define RW (UI_WIDTH - 48 - RX)
+void OnlineTabDraw(void)
+{
+    char text[160], me[24];
+    int i, first, fr = -1;
     float y;
-    if (s_profOpen) { prof_draw(); return; }
-    if (s_acctOpen) { acct_draw(); return; }
+    const char *act = NULL;
     OnlineGet(&s_on);
-    UiText(UI_BOLD, 26, 48, 104, COL_TEXT, "LAIKA Online", UI_LEFT);
+    online_me(me, sizeof(me));
+
+    // the players (the counts on their panel's title row: the tabs took the page's)
+    UiPanel(48, 140, PL_W, 472, 12);
+    UiText(UI_BOLD, 12, 66, 160, COL_DIM, "JUGADORES EN L\xC3\x8D" "NEA", UI_LEFT);
     if (s_on.ok)
     {
         _snprintf(text, sizeof(text) - 1, L("%d en l\xC3\xAD" "nea  " UI_CH_MIDDOT "  %d salas  " UI_CH_MIDDOT "  %d partidas"), s_on.online, s_on.roomCount, s_on.gameCount);
         text[sizeof(text) - 1] = 0;
-        UiCircle(262, 104, 5, COL_GREEN);
-        UiText(UI_REGULAR, 15, 276, 104, COL_DIM, text, UI_LEFT);
-        AccountInfo acc;
-        AccountGet(&acc);
-        if (acc.linked) _snprintf(text, sizeof(text) - 1, L("Cuenta: %s"), acc.name);
-        else _snprintf(text, sizeof(text) - 1, "X para vincular tu cuenta");
-        text[sizeof(text) - 1] = 0;
-        UiText(UI_BOLD, 14, UI_WIDTH - 48, 104, acc.linked ? COL_TEXT : AccentColor(255), text, UI_RIGHT);
+        UiText(UI_REGULAR, 12, 30 + PL_W, 160, COL_DIM, text, UI_RIGHT);
     }
-    else UiText(UI_REGULAR, 15, 262, 104, COL_DIM, "Conectando con LAIKA" UI_CH_ELLIPSIS, UI_LEFT);
-
-    // the players
-    UiPanel(48, 128, 592, 484, 12);
-    UiText(UI_BOLD, 12, 66, 150, COL_DIM, "JUGADORES EN L\xC3\x8D" "NEA", UI_LEFT);
+    else UiText(UI_REGULAR, 12, 30 + PL_W, 160, COL_DIM, "Conectando con LAIKA" UI_CH_ELLIPSIS, UI_RIGHT);
     if (s_onSel >= s_on.users) s_onSel = s_on.users ? s_on.users - 1 : 0;
-    first = s_onSel > 7 ? s_onSel - 7 : 0;
-    for (i = first, y = 166; i < s_on.users && i < first + 8; i++, y += 54)
+    first = s_onSel > 6 ? s_onSel - 6 : 0;
+    for (i = first, y = 176; i < s_on.users && i < first + 7; i++, y += 61)
     {
         const OnlineUser &u = s_on.user[i];
-        float nw;
-        if (i == s_onSel) DrawSelectRow(58, y, 572, 48);
-        LLAvatar(88, y + 24, 18, u.avatar, u.name);
-        UiCircle(101, y + 37, 5, COL_GREEN);
-        // a premium avatar's player: the name pink, "Avatar premium" after the country (as LAIKA 64's)
-        nw = UiText(UI_BOLD, 15, 120, y + 16, LLAvatarPremium(u.avatar) ? D3DCOLOR_ARGB(255, 255, 120, 205) : COL_TEXT, u.name, UI_LEFT);
-        nw += UiText(UI_BOLD, 11, 130 + nw, y + 16, COL_DIM, u.country, UI_LEFT);
-        if (LLAvatarPremium(u.avatar)) LLPremiumTag(142 + nw, y + 16, 10);
-        UiText(UI_REGULAR, 13, 120, y + 35, u.status[0] ? COL_PLAYING : COL_DIM, u.status[0] ? u.status : u.inRoom ? "En una sala" : "En el lobby", UI_LEFT);
-        if (u.playingS)
+        const int sel = i == s_onSel, cy = (int)y + 27;
+        float nw, cw;
+        char line[96];
+        UiRoundRect(58, y, PL_W - 20, 54, 8, sel ? D3DCOLOR_ARGB(255, 38, 46, 72) : D3DCOLOR_ARGB(255, 36, 40, 56), sel ? D3DCOLOR_ARGB(255, 38, 46, 72) : D3DCOLOR_ARGB(255, 36, 40, 56));
+        if (sel) UiRect(58, y + 9, 4, 36, COL_TEXT);
+        LLAvatar(92, (float)cy, 20, u.avatar, u.name);
+        UiCircle(106, cy + 14.0f, 6, COL_BG);
+        UiCircle(106, cy + 14.0f, 4.5f, COL_GREEN);
+        // the name (a premium avatar's pink, as LAIKA 64's), its country as a small tag
+        nw = UiText(UI_BOLD, 16, 124, cy - 10.0f, LLAvatarPremium(u.avatar) ? D3DCOLOR_ARGB(255, 255, 120, 205) : COL_TEXT, u.name, UI_LEFT);
+        if (u.country[0] && strcmp(u.country, "--") && (cw = LLFlag(u.country, 132 + nw, cy - 10.0f, 13)) > 0) nw += cw + 8;
+        else if (u.country[0] && strcmp(u.country, "--"))
         {
-            format_clock(u.playingS, text, sizeof(text));
-            UiText(UI_BOLD, 14, 612, y + 24, COL_TEXT, text, UI_RIGHT);
+            cw = UiTextWidth(UI_BOLD, 10, u.country) + 10;
+            UiRoundRect(132 + nw, cy - 18.0f, cw, 16, 4, D3DCOLOR_ARGB(255, 56, 62, 84), D3DCOLOR_ARGB(255, 56, 62, 84));
+            UiText(UI_BOLD, 10, 132 + nw + cw * 0.5f, cy - 10.0f, D3DCOLOR_ARGB(255, 205, 210, 225), u.country, UI_CENTER);
+            nw += cw + 8;
         }
+        if (LLAvatarPremium(u.avatar)) LLPremiumTag(142 + nw, cy - 10.0f, 10);
+        // what it plays and for how long
+        _snprintf(line, sizeof(line) - 1, "%s", u.status[0] ? u.status : u.inRoom ? L("En una sala") : L("En el lobby"));
+        line[sizeof(line) - 1] = 0;
+        if (u.playingS > 0)
+        {
+            char since[32];
+            online_since(u.playingS + (int)((GetTickCount() - s_on.at) / 1000), since, sizeof(since));
+            strncat(line, "  " UI_CH_MIDDOT "  ", sizeof(line) - strlen(line) - 1);
+            strncat(line, since, sizeof(line) - strlen(line) - 1);
+        }
+        UiTextFit(UI_REGULAR, 12, PL_W - 250, line, text, sizeof(text));
+        UiText(UI_REGULAR, 12, 124, cy + 11.0f, u.status[0] ? COL_PLAYING : COL_DIM, text, UI_LEFT);
+        // the hours played (LAIKA 64's), the time to the server as a pill: green, yellow, red
+        if (u.minutes >= 0)
+        {
+            _snprintf(text, sizeof(text) - 1, L("%d h"), u.minutes / 60);
+            text[sizeof(text) - 1] = 0;
+            UiText(UI_BOLD, 14, PL_R - 76, cy - 9.0f, COL_TEXT, text, UI_RIGHT);
+            UiText(UI_REGULAR, 11, PL_R - 76, cy + 10.0f, COL_DIM, "jugadas", UI_RIGHT);
+        }
+        UiRoundRect(PL_R - 66, cy - 12.0f, 56, 24, 12, D3DCOLOR_ARGB(255, 24, 26, 34), D3DCOLOR_ARGB(255, 24, 26, 34));
+        if (u.ms > 0)
+        {
+            _snprintf(text, sizeof(text) - 1, "%d", u.ms);
+            text[sizeof(text) - 1] = 0;
+            UiText(UI_BOLD, 13, PL_R - 38, (float)cy, u.ms < 80 ? D3DCOLOR_ARGB(255, 90, 220, 90) : u.ms < 150 ? D3DCOLOR_ARGB(255, 240, 200, 60) : D3DCOLOR_ARGB(255, 235, 90, 80),
+                   text, UI_CENTER);
+        }
+        else UiText(UI_BOLD, 13, PL_R - 38, (float)cy, COL_DIM, "-", UI_CENTER);
     }
-    if (!s_on.users) UiText(UI_REGULAR, 15, 344, 370, COL_DIM, s_on.ok ? "Nadie conectado ahora" : "Sin datos todav\xC3\xAD" "a", UI_CENTER);
+    if (!s_on.users) UiText(UI_REGULAR, 15, 48 + PL_W * 0.5f, 370, COL_DIM, s_on.ok ? "Nadie conectado ahora" : "Sin datos todav\xC3\xAD" "a", UI_CENTER);
 
-    // rooms
-    UiPanel(660, 128, 572, 232, 12);
-    UiText(UI_BOLD, 12, 678, 150, COL_DIM, "SALAS ABIERTAS", UI_LEFT);
-    for (i = 0, y = 166; i < s_on.rooms && i < 3; i++, y += 62)
+    // the rooms and the games: one narrow panel, the rooms above, the games under a line (two lines each)
+    UiPanel(RX, 140, RW, 472, 12);
+    UiText(UI_BOLD, 11, RX + 16, 160, COL_DIM, "SALAS ABIERTAS", UI_LEFT);
+    _snprintf(text, sizeof(text) - 1, "%d", s_on.rooms);
+    text[sizeof(text) - 1] = 0;
+    UiText(UI_BOLD, 11, RX + RW - 16, 160, COL_DIM, text, UI_RIGHT);
+    for (i = 0, y = 176; i < s_on.rooms && i < 3; i++, y += 50)
     {
         const OnlineRoom &r = s_on.room[i];
-        UiRoundRect(672, y, 548, 54, 10, COL_PANEL2, COL_PANEL2);
-        UiText(UI_BOLD, 15, 688, y + 17, COL_TEXT, r.name[0] ? r.name : r.host, UI_LEFT);
-        UiText(UI_REGULAR, 13, 688, y + 38, COL_DIM, r.game, UI_LEFT);
-        UiText(UI_BOLD, 12, 1204, y + 17, r.locked ? D3DCOLOR_ARGB(255, 251, 192, 45) : D3DCOLOR_ARGB(255, 100, 210, 140), r.locked ? "Con clave" : "Abierta", UI_RIGHT);
+        UiRoundRect(RX + 10, y, RW - 20, 44, 7, COL_PANEL2, COL_PANEL2);
+        UiTextFit(UI_BOLD, 13, RW - 110, r.name[0] ? r.name : r.host, text, sizeof(text));
+        UiText(UI_BOLD, 13, RX + 22, y + 14, COL_TEXT, text, UI_LEFT);
+        UiTextFit(UI_REGULAR, 11, RW - 90, r.game, text, sizeof(text));
+        UiText(UI_REGULAR, 11, RX + 22, y + 31, COL_DIM, text, UI_LEFT);
+        UiText(UI_BOLD, 11, RX + RW - 22, y + 14, r.locked ? D3DCOLOR_ARGB(255, 251, 192, 45) : D3DCOLOR_ARGB(255, 100, 210, 140), r.locked ? "Con clave" : "Abierta", UI_RIGHT);
         _snprintf(text, sizeof(text) - 1, "%d/%d", r.players, r.size);
         text[sizeof(text) - 1] = 0;
-        UiText(UI_BOLD, 13, 1204, y + 38, COL_TEXT, text, UI_RIGHT);
+        UiText(UI_BOLD, 12, RX + RW - 22, y + 31, COL_TEXT, text, UI_RIGHT);
     }
-    if (!s_on.rooms) UiText(UI_REGULAR, 14, 946, 250, COL_DIM, "No hay salas abiertas", UI_CENTER);
-
-    // games
-    UiPanel(660, 372, 572, 240, 12);
-    UiText(UI_BOLD, 12, 678, 394, COL_DIM, "PARTIDAS EN CURSO", UI_LEFT);
-    for (i = 0, y = 410; i < s_on.games && i < 2; i++, y += 62)
+    if (!s_on.rooms) UiText(UI_REGULAR, 12, RX + RW * 0.5f, 220, COL_DIM, "No hay salas abiertas", UI_CENTER);
+    y = (float)(s_on.rooms > 3 ? 3 : s_on.rooms < 1 ? 1 : s_on.rooms) * 50 + 186;
+    UiRect(RX + 16, y, RW - 32, 1, D3DCOLOR_ARGB(40, 255, 255, 255));
+    y += 20;
+    UiText(UI_BOLD, 11, RX + 16, y, COL_DIM, "PARTIDAS EN CURSO", UI_LEFT);
+    _snprintf(text, sizeof(text) - 1, "%d", s_on.games);
+    text[sizeof(text) - 1] = 0;
+    UiText(UI_BOLD, 11, RX + RW - 16, y, COL_DIM, text, UI_RIGHT);
+    y += 16;
+    for (i = 0; i < s_on.games && i < 4 && y + 44 < 600; i++, y += 50)
     {
         const OnlineGame &g = s_on.game[i];
-        char who[120];
-        UiRoundRect(672, y, 548, 54, 10, COL_PANEL2, COL_PANEL2);
-        UiText(UI_BOLD, 15, 688, y + 17, COL_TEXT, g.game, UI_LEFT);
-        UiTextFit(UI_REGULAR, 13, 400, g.players, who, sizeof(who));
-        UiText(UI_REGULAR, 13, 688, y + 38, COL_DIM, who, UI_LEFT);
-        UiCircle(1135, y + 27, 5, COL_GREEN);
+        UiRoundRect(RX + 10, y, RW - 20, 44, 7, COL_PANEL2, COL_PANEL2);
+        UiTextFit(UI_BOLD, 13, RW - 100, g.game, text, sizeof(text));
+        UiText(UI_BOLD, 13, RX + 22, y + 14, COL_TEXT, text, UI_LEFT);
+        UiTextFit(UI_REGULAR, 11, RW - 100, g.players, text, sizeof(text));
+        UiText(UI_REGULAR, 11, RX + 22, y + 31, COL_DIM, text, UI_LEFT);
         format_clock(g.seconds + (int)((GetTickCount() - s_on.at) / 1000), text, sizeof(text));
-        UiText(UI_BOLD, 15, 1204, y + 27, COL_TEXT, text, UI_RIGHT);
+        UiCircle(RX + RW - 30 - UiTextWidth(UI_BOLD, 12, text), y + 22, 4, COL_GREEN);
+        UiText(UI_BOLD, 12, RX + RW - 22, y + 22, COL_TEXT, text, UI_RIGHT);
     }
-    if (!s_on.games) UiText(UI_REGULAR, 14, 946, 470, COL_DIM, "Nadie est\xC3\xA1 jugando en l\xC3\xAD" "nea", UI_CENTER);
-    UiRoundRect(672, 548, 548, 52, 10, D3DCOLOR_ARGB(200, 40, 60, 110), D3DCOLOR_ARGB(200, 40, 60, 110));
-    UiRoundRing(672, 548, 548, 52, 10, 2, AccentColor(255));
-    UiCircle(698, 574, 10, COL_GREEN);
-    UiText(UI_BOLD, 12, 698, 574, D3DCOLOR_ARGB(255, 255, 255, 255), "A", UI_CENTER);
-    UiText(UI_BOLD, 15, 720, 574, COL_TEXT, "Abrir LAIKA 64 y unirme", UI_LEFT);
-    DrawFooter("A:Abrir LAIKA 64|X:Mi cuenta|Y:Actualizar|B:Atr\xC3\xA1s", "Se actualiza cada 30 s");
+    if (!s_on.games) UiText(UI_REGULAR, 12, RX + RW * 0.5f, y + 24, COL_DIM, "Nadie est\xC3\xA1 jugando en l\xC3\xAD" "nea", UI_CENTER);
+
+    // A's action for the player chosen: a friendship asked, or a message to a friend (none on oneself)
+    if (s_onSel < s_on.users)
+    {
+        const char *name = s_on.user[s_onSel].name;
+        if (!me[0]) act = "Vincular cuenta";
+        else if (_stricmp(name, me))
+        {
+            fr = SocialFriendState(name);
+            act = fr == 1 ? "Enviar mensaje" : fr == 2 ? NULL : "A\xC3\xB1" "adir amigo";
+        }
+        if (fr == 2) UiText(UI_REGULAR, 12, RX + RW * 0.5f, 590, COL_DIM, "Solicitud de amistad enviada", UI_CENTER);
+    }
+    if (act)
+    {
+        char foot[160];
+        _snprintf(foot, sizeof(foot) - 1, "A:%s|X:Mi cuenta|Y:Actualizar|LB/RB:Secci\xC3\xB3n|B:Atr\xC3\xA1s", L(act));
+        foot[sizeof(foot) - 1] = 0;
+        DrawFooter(foot, "Se actualiza cada 30 s");
+    }
+    else DrawFooter("X:Mi cuenta|Y:Actualizar|LB/RB:Secci\xC3\xB3n|B:Atr\xC3\xA1s", "Se actualiza cada 30 s");
 }
+
+#undef PL_W
+#undef PL_R
+#undef RX
+#undef RW
 
 // ---- Files ----
 static Pane s_pane[2];
@@ -1029,6 +1133,8 @@ static const char *const s_rowNames[ROW_COUNT] = {
     "Avisar de salas nuevas", "Avisar de partidas", "Avisar de jugadores conectados",
     "Estilo del inicio", "Servidor FTP", "Usuario del FTP", "Contrase\xC3\xB1" "a del FTP", "Puerto del FTP",
     "Idioma", "Orden",
+    "Avisos en juegos", "Invitaciones a salas", "Mensajes", "Amigos que se conectan",
+    "Temperaturas en la gu\xC3\xAD" "a", "LAIKA Online en la gu\xC3\xAD" "a", "Cargar con cualquier dash",
     "Desenfoque",
 };
 // Each row's LAIKA 64 icon (ll_icons.h).
@@ -1044,6 +1150,8 @@ static const unsigned char s_rowIcons[ROW_COUNT] = {
     UI_ICON_FRIENDS, UI_ICON_PLAY, UI_ICON_PERSON,
     UI_ICON_LAYOUT, UI_ICON_SAVE, UI_ICON_PERSON, UI_ICON_EYE, UI_ICON_GLOBE,
     UI_ICON_GLOBE, UI_ICON_LIST,
+    UI_ICON_CHAT, UI_ICON_FRIENDS, UI_ICON_CHAT, UI_ICON_PERSON,
+    UI_ICON_CHART, UI_ICON_GLOBE, UI_ICON_SLIDERS,
     UI_ICON_BLUR,
 };
 // What each row does: the box under the rows (as LAIKA 64's settings).
@@ -1100,6 +1208,13 @@ static const char *const s_rowHelp[ROW_COUNT] = {
     "El puerto del FTP: el 21 es el de siempre. Izquierda y derecha pasan por los habituales; A para escribir otro.",   // ROW_FTPPORT
     "El idioma de LAUNCH. Autom\xC3\xA1tico usa el de la consola.",   // ROW_LANG
     "En qu\xC3\xA9 orden suenan las pistas: en orden, aleatoria o repitiendo siempre la misma.",   // ROW_MUSICORDER
+    "Los avisos de LAIKA dentro de los juegos y con otros dash (el plugin de LAUNCH). Usa una conexi\xC3\xB3n ligera con el servidor.",   // ROW_GNOTICE
+    "Avisar cuando alguien te invita a una sala de LAIKA 64: qui\xC3\xA9n, el juego y la sala.",   // ROW_GINVITE
+    "Avisar de los mensajes que te mandan en LAIKA 64.",   // ROW_GMSG
+    "Avisar cuando un amigo entra en LAIKA Online.",   // ROW_GFRIEND
+    "Las temperaturas de la consola (CPU, GPU, RAM y chasis) en la gu\xC3\xAD" "a de Xbox, en C y F.",   // ROW_PGTEMPS
+    "El bot\xC3\xB3n LAIKA Online en la gu\xC3\xAD" "a de Xbox, con los jugadores en l\xC3\xAD" "nea.",   // ROW_PGONLINE
+    "A\xC3\xB1" "ade el plugin a launch.ini de DashLaunch: se carga al encender, tambi\xC3\xA9n con Aurora o FSD. Se aplica al reiniciar.",   // ROW_PANYDASH
     "Desenfoca la imagen de fondo para que no distraiga de las portadas.",   // ROW_BGBLUR
 };
 static int step(int v, int dir, int lo, int hi) { v += dir; return v < lo ? hi : v > hi ? lo : v; }
@@ -1239,6 +1354,13 @@ static void row_change(int row, int dir)
     case ROW_NROOMS: s->noticeRooms = !s->noticeRooms; break;
     case ROW_NGAMES: s->noticeGames = !s->noticeGames; break;
     case ROW_NPLAYERS: s->noticePlayers = !s->noticePlayers; break;
+    case ROW_GNOTICE: s->gameNotices = !s->gameNotices; break;
+    case ROW_GINVITE: s->gameInvites = !s->gameInvites; break;
+    case ROW_GMSG: s->gameMsgs = !s->gameMsgs; break;
+    case ROW_GFRIEND: s->gameFriends = !s->gameFriends; break;
+    case ROW_PGTEMPS: s->plugTemps = !s->plugTemps; break;
+    case ROW_PGONLINE: s->plugOnline = !s->plugOnline; break;
+    case ROW_PANYDASH: PluginAnyDashSet(!PluginAnyDash()); return;   // (launch.ini, not a setting of LAUNCH's)
     case ROW_HOMESTYLE: s->homeStyle = step(s->homeStyle, dir, 0, HOME_COUNT - 1); break;
     case ROW_LANG:
         // automatic (the console's), then each language; shown at once
@@ -1351,13 +1473,20 @@ static void row_value(int row, char *out, int size, int *swatch)
     case ROW_NROOMS: _snprintf(out, size - 1, "%s", s->noticeRooms ? L("S\xC3\xAD") : L("No")); break;
     case ROW_NGAMES: _snprintf(out, size - 1, "%s", s->noticeGames ? L("S\xC3\xAD") : L("No")); break;
     case ROW_NPLAYERS: _snprintf(out, size - 1, "%s", s->noticePlayers ? L("S\xC3\xAD") : L("No")); break;
+    case ROW_GNOTICE: _snprintf(out, size - 1, "%s", s->gameNotices ? L("S\xC3\xAD") : L("No")); break;
+    case ROW_GINVITE: _snprintf(out, size - 1, "%s", s->gameInvites ? L("S\xC3\xAD") : L("No")); break;
+    case ROW_GMSG: _snprintf(out, size - 1, "%s", s->gameMsgs ? L("S\xC3\xAD") : L("No")); break;
+    case ROW_GFRIEND: _snprintf(out, size - 1, "%s", s->gameFriends ? L("S\xC3\xAD") : L("No")); break;
+    case ROW_PGTEMPS: _snprintf(out, size - 1, "%s", s->plugTemps ? L("S\xC3\xAD") : L("No")); break;
+    case ROW_PGONLINE: _snprintf(out, size - 1, "%s", s->plugOnline ? L("S\xC3\xAD") : L("No")); break;
+    case ROW_PANYDASH: _snprintf(out, size - 1, "%s", PluginAnyDash() ? L("S\xC3\xAD") : L("No")); break;
     case ROW_LANG:
         if (s->lang >= 0) _snprintf(out, size - 1, "%s", LangName(s->lang));
         else _snprintf(out, size - 1, L("Autom\xC3\xA1tico (%s)"), LangName(LangFromConsole()));
         break;
     case ROW_HOMESTYLE:
     {
-        static const char *const st[HOME_COUNT] = { "Saludo", "Reloj", "Lista", "Canales", "Mosaico" };
+        static const char *const st[HOME_COUNT] = { "Saludo", "Reloj", "Lista", "Canales", "Mosaico", "Xbox 360" };
         _snprintf(out, size - 1, "%s", L(st[s->homeStyle]));
         break;
     }
@@ -1404,6 +1533,13 @@ int SettingsRowSwitch(int row)
     case ROW_NROOMS: return s->noticeRooms;
     case ROW_NGAMES: return s->noticeGames;
     case ROW_NPLAYERS: return s->noticePlayers;
+    case ROW_GNOTICE: return s->gameNotices;
+    case ROW_GINVITE: return s->gameInvites;
+    case ROW_GMSG: return s->gameMsgs;
+    case ROW_GFRIEND: return s->gameFriends;
+    case ROW_PGTEMPS: return s->plugTemps;
+    case ROW_PGONLINE: return s->plugOnline;
+    case ROW_PANYDASH: return PluginAnyDash();
     case ROW_FTP: return s->ftpOn;
     }
     return -1;

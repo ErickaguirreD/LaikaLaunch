@@ -15,5 +15,8 @@ enum { CHAT_STAY = 0, CHAT_BACK, CHAT_LINK };
 void ChatScreenOpen(void);
 int ChatScreenInput(WORD b);
 void ChatScreenDraw(void);
+// LAIKA Online's "Chat general" tab: drawn from `top` down (embedded: its footer with LB/RB); closed when it is left.
+void ChatScreenDrawAt(float top, int embedded);
+void ChatScreenClose(void);
 
 #endif

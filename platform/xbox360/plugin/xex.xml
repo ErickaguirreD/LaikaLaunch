@@ -1,0 +1,11 @@
+<?xml version="1.0"?>
+<!-- LAIKA Launch's plugin: a system DLL (it stays loaded when the title changes, as DashLaunch's plugins do), loaded
+     from wherever LAUNCH sits (the hard disk, a USB drive). Its base: the linker's (laika_plugin.vcxproj). -->
+<xex>
+  <sysdll/>
+  <mediatypes>
+    <harddisk/>
+    <usbmass/>
+    <flash/>
+  </mediatypes>
+</xex>

@@ -22,7 +22,7 @@ SRC = os.path.join(ROOT, "platform", "xbox360")
 LANG_DIR = os.path.join(SRC, "lang")
 OUT = os.path.join(SRC, "ll_lang_table.h")
 # The order of the language list (and of LANG_* in ll_lang.h); Spanish is the sources' own.
-LANGS = ["es", "en", "pt", "fr", "de", "it", "ru", "ar"]
+LANGS = ["es", "en", "pt", "fr", "de", "it", "ru", "ar", "zh-cn", "zh-tw"]
 # Files with no on-screen text (protocols, logs, file formats).
 SKIPFILES = {"ll_ftp.cpp", "xb_net.cpp", "ll_stubs.cpp", "ll_smc.cpp", "ll_settings.cpp", "ll_texload.cpp", "ll_media.cpp",
              "ll_scrape.cpp", "ll_ss.cpp", "ll_icons.cpp", "xb_audio.cpp", "ll_fx.cpp", "ll_online.cpp", "ll_disc.cpp", "ll_update.cpp", "ll_radio.cpp"}
@@ -35,7 +35,7 @@ EXCLUDE = {".new", "path=", "xboxkrnl.exe", ".text", "/plu-", "XEX2", "CON ", "L
            "Homebrew", "Fanart", "PIN", "TU", "DVD", "USB", "F", "C", "A", "B", "X", "Y", "LB", "RB", "Fahrenheit (F)", "Celsius (C)",
            "Games on Demand", "Title ID", "Title Updates", "Retro", "Digital", "Online", "Normal", "Manual", "Wi-Fi", "Asia",
            "Australia", "Brasil", "Italia", "Corea", "Fat (Xenon)", "Fat (Zephyr)", "Fat (Falcon / Opus)", "Fat (Jasper)",
-           "Slim (Trinity)", "Slim (Corona)", "Slim (Winchester)", "GOD / Arcade", "Avatar premium", "10 USD"}
+           "Slim (Trinity)", "Slim (Corona)", "Slim (Winchester)", "GOD / Arcade", "Avatar premium", "10 USD", "zh-cn", "zh-tw", "list=1&offset=0", "offset=0", "period=m", "LT/RT", "START"}
 # Words the scan misses (all lower case, taken for keys): the days and months.
 EXTRA = ["domingo", "lunes", "martes", "mi\u00e9rcoles", "jueves", "viernes", "s\u00e1bado",
          "dom", "lun", "mar", "mi\u00e9", "jue", "vie", "s\u00e1b",

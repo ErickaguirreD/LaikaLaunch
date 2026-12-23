@@ -220,15 +220,27 @@ extern "C" LONG __stdcall NtSetSystemTime(LARGE_INTEGER *newTime, LARGE_INTEGER 
 // Before the first connection: the console's clock checked against a server's (once a session).
 static void clock_fix(const char *host)
 {
-    if (s_clockState == 2 || InterlockedCompareExchange(&s_clockState, 1, 0) != 0) return;
+    if (s_clockState == 2) return;
+    if (InterlockedCompareExchange(&s_clockState, 1, 0) != 0)
     {
+        // another thread is asking: its answer waited for (connecting now, with the clock in 2005, the
+        // certificates failed - the account and the updater's first connections, TLS error 54)
+        const DWORD t0 = GetTickCount();
+        while (s_clockState != 2 && GetTickCount() - t0 < 12000) Sleep(50);
+        return;
+    }
+    {
+        // more than a minute off: set right (a server's Date is good to a second or two)
         const long long mine = console_secs(), theirs = server_secs(host);
-        if (theirs && theirs >= NET_CLOCK_FLOOR - 86400) s_clockOffset = theirs - mine > 86400 || mine - theirs > 86400 ? theirs - mine : 0;
+        if (theirs && theirs >= NET_CLOCK_FLOOR - 86400) s_clockOffset = theirs - mine > 60 || mine - theirs > 60 ? theirs - mine : 0;
         else if (mine < NET_CLOCK_FLOOR) s_clockOffset = NET_CLOCK_FLOOR - mine;
         if (s_clockOffset)
-            H64_INFO("[net] the console's clock is %lld days off (%s): corrected", s_clockOffset / 86400, theirs ? "server's time" : "no server time");
+            H64_INFO("[net] the console's clock is %lld s (%lld days) off (%s, from %s): corrected", s_clockOffset, s_clockOffset / 86400,
+                     theirs ? "server's time" : "no server time", host);
         if (s_clockOffset && theirs)
         {
+            LONG st;
+            LARGE_INTEGER old;
             // the console's own clock set right too (as Aurora's time sync): the games started from here see the real
             // date - with the clock in 2005 (a console that lost its power) some would not start
             FILETIME ft;
@@ -237,11 +249,12 @@ static void clock_fix(const char *host)
             now.LowPart = ft.dwLowDateTime;
             now.HighPart = (LONG)ft.dwHighDateTime;
             now.QuadPart += s_clockOffset * 10000000LL;
-            if (NtSetSystemTime(&now, NULL) >= 0)
+            if ((st = NtSetSystemTime(&now, &old)) >= 0)
             {
                 H64_INFO("[net] the console's clock set to the server's time");
                 s_clockOffset = 0;
             }
+            else H64_INFO("[net] the console's clock not set (NtSetSystemTime %08X): the offset kept for the connections", (unsigned)st);
         }
     }
     InterlockedExchange(&s_clockState, 2);

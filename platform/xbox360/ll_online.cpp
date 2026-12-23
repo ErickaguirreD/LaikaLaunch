@@ -55,7 +55,7 @@ static void parse(char *body, OnlineState *st)
         next = strchr(line, '\n');
         if (next) *next++ = 0;
         if (line[0] && line[strlen(line) - 1] == '\r') line[strlen(line) - 1] = 0;
-        n = split(line, f, 9);
+        n = split(line, f, 10);
         if (!strcmp(f[0], "N") && n >= 4)
         {
             st->online = atoi(f[1]);
@@ -71,6 +71,8 @@ static void parse(char *body, OnlineState *st)
             copy_field(u->status, f[4], sizeof(u->status));
             u->inRoom = atoi(f[5]);
             u->playingS = atoi(f[6]);
+            u->ms = n >= 8 ? atoi(f[7]) : -1;
+            u->minutes = n >= 9 ? atoi(f[8]) : -1;
         }
         else if (!strcmp(f[0], "R") && n >= 8 && st->rooms < ONLINE_MAX_ROOMS)
         {

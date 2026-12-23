@@ -39,6 +39,11 @@ int WeatherSearchGet(WeatherPlace *out, int *count);
 // The weather's words ("Parcialmente nublado") and its picture drawn `r` pixels about its middle.
 const char *WeatherText(int code);
 void WeatherIcon(int code, int isDay, float cx, float cy, float r, float alpha);
+// The same moving: `t` seconds (UiTime(); < 0 still) - the sun's rays turning, the stars twinkling, clouds drifting,
+// rain and snow falling, lightning - and coming in with `intro` (0..1).
+void WeatherIconAnim(int code, int isDay, float cx, float cy, float r, float alpha, float t, float intro);
+// The pictures drawn after this in greys (1) or in their colours again (0).
+void WeatherIconMono(int on);
 
 // A temperature (degrees C, shown in the chosen unit) with its degree sign from x (align UI_*); returns its width.
 float WeatherTempDraw(int font, float size, float x, float cy, D3DCOLOR col, float celsius, int align);
@@ -48,5 +53,7 @@ float WeatherChipDraw(float right, float cy);
 void WeatherScreenOpen(void);
 int WeatherScreenInput(WORD b);
 void WeatherScreenDraw(void);
+// Its sky (the chosen city's weather over the whole screen), drawn before the header.
+void WeatherSkyDraw(void);
 
 #endif

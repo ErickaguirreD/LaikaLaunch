@@ -432,75 +432,149 @@ const char *WeatherText(int code)
 #define W_RAIN  D3DCOLOR_ARGB(255, 90, 170, 255)
 #define W_MOON  D3DCOLOR_ARGB(255, 230, 225, 190)
 
-static void sun(float cx, float cy, float r, float a)
+// Greys instead of colours (WeatherIconMono: the home's symbols take their colour only when chosen).
+static int s_mono;
+void WeatherIconMono(int on) { s_mono = on; }
+static D3DCOLOR wcol(D3DCOLOR c)
 {
-    int k;
-    for (k = 0; k < 8; k++)
-    {
-        const float an = k * 0.785398f, c = cosf(an), s = sinf(an);
-        UiLine(cx + c * r * 1.35f, cy + s * r * 1.35f, cx + c * r * 1.75f, cy + s * r * 1.75f, r * 0.2f > 1.5f ? r * 0.2f : 1.5f, UiAlpha(W_SUN, a));
-    }
-    UiCircle(cx, cy, r, UiAlpha(W_SUN, a));
+    int v;
+    if (!s_mono) return c;
+    v = (int)((((c >> 16) & 255) * 77 + ((c >> 8) & 255) * 150 + (c & 255) * 29) >> 8);
+    v = 170 + v * 85 / 255;
+    return (c & 0xFF000000) | (v << 16) | (v << 8) | v;
 }
 
-static void moon(float cx, float cy, float r, float a)
+// The pictures move with `t` (seconds; < 0 still) and come in with `intro` (0..1: the sun rising, the rays and the
+// stars growing, the clouds drifting in; 1 there).
+static void sun(float cx, float cy, float r, float a, float t, float intro)
 {
-    UiCircle(cx, cy, r, UiAlpha(W_MOON, a));
-    UiCircle(cx + r * 0.45f, cy - r * 0.3f, r * 0.85f, UiAlpha(D3DCOLOR_ARGB(255, 27, 31, 44), a));
+    const float spin = t > 0 ? t * 0.6f : 0.0f, ray = 1.35f + 0.4f * intro;
+    int k;
+    cy += (1 - intro) * r * 0.9f;
+    for (k = 0; k < 8; k++)
+    {
+        const float an = k * 0.785398f + spin, c = cosf(an), s = sinf(an);
+        UiLine(cx + c * r * 1.35f, cy + s * r * 1.35f, cx + c * r * ray, cy + s * r * ray, r * 0.2f > 1.5f ? r * 0.2f : 1.5f, UiAlpha(wcol(W_SUN), a * intro));
+    }
+    UiCircle(cx, cy, r, UiAlpha(wcol(W_SUN), a));
+}
+
+// A crescent: the disc less another one up and to its right, row by row (what is cut is not painted, so the moon
+// sits on any colour - the dark disc painted over it showed on the coloured circles).
+static void crescent(float cx, float cy, float r, D3DCOLOR col)
+{
+    const float ox = cx + r * 0.45f, oy = cy - r * 0.3f, orr = r * 0.85f, step = r > 12 ? 1.0f : 0.5f;
+    float y;
+    for (y = -r; y < r; y += step)
+    {
+        const float yy = y + step * 0.5f, w = sqrtf(r * r - yy * yy), dy = cy + yy - oy;
+        float a0 = cx - w, a1 = cx + w;
+        if (dy * dy < orr * orr)
+        {
+            const float cw = sqrtf(orr * orr - dy * dy), c0 = ox - cw, c1 = ox + cw;
+            if (c0 <= a0 && c1 >= a1) continue;
+            if (c0 > a0 && c1 < a1) { UiRect(a0, cy + y, c0 - a0, step, col); UiRect(c1, cy + y, a1 - c1, step, col); continue; }
+            if (c0 <= a0) a0 = c1 > a0 ? c1 : a0;
+            else a1 = c0 < a1 ? c0 : a1;
+        }
+        if (a1 > a0) UiRect(a0, cy + y, a1 - a0, step, col);
+    }
+}
+
+// A star's twinkle: a cross of light.
+static void twinkle(float cx, float cy, float r, D3DCOLOR col)
+{
+    const float th = r * 0.32f > 1.0f ? r * 0.32f : 1.0f;
+    UiLine(cx - r, cy, cx + r, cy, th, col);
+    UiLine(cx, cy - r, cx, cy + r, th, col);
+}
+
+static void moon(float cx, float cy, float r, float a, float t, float intro)
+{
+    int k;
+    crescent(cx, cy, r, UiAlpha(wcol(W_MOON), a));
+    if (t < 0) return;
+    for (k = 0; k < 3; k++)
+    {
+        static const float at[3][2] = { { 1.15f, -1.0f }, { 1.45f, 0.3f }, { 0.55f, -1.55f } };
+        const float tw = (0.35f + 0.65f * fabsf(sinf(t * 1.7f + k * 2.1f))) * intro;
+        twinkle(cx + at[k][0] * r, cy + at[k][1] * r, r * (0.16f + 0.1f * tw), UiAlpha(D3DCOLOR_ARGB(255, 255, 255, 255), a * tw));
+    }
 }
 
 static void cloud(float cx, float cy, float r, D3DCOLOR col, float a)
 {
-    col = UiAlpha(col, a);
+    col = UiAlpha(wcol(col), a);
     UiCircle(cx - r * 0.9f, cy + r * 0.4f, r * 0.6f, col);
     UiCircle(cx - r * 0.1f, cy - r * 0.05f, r * 0.82f, col);
     UiCircle(cx + r * 0.8f, cy + r * 0.3f, r * 0.68f, col);
     UiRoundRect(cx - r * 0.9f, cy + r * 0.3f, r * 1.7f, r * 0.7f, r * 0.35f, col, col);
 }
 
-void WeatherIcon(int code, int isDay, float cx, float cy, float r, float a)
+void WeatherIconAnim(int code, int isDay, float cx, float cy, float r, float a, float t, float intro)
 {
     const int clear = code <= 1, part = code == 2, fog = code == 45 || code == 48;
     const int rain = (code >= 51 && code <= 67) || (code >= 80 && code <= 82), snow = (code >= 71 && code <= 77) || code == 85 || code == 86;
-    const int storm = code >= 95;
+    const int storm = code >= 95, moving = t >= 0;
+    const float drift = moving ? sinf(t * 0.8f) * r * 0.12f : 0.0f, inX = (1 - intro) * r * 0.8f;
     int k;
+    if (intro < 0) intro = 0;
+    if (intro > 1) intro = 1;
     if (clear)
     {
-        if (isDay) sun(cx, cy, r * 0.55f, a);
-        else moon(cx, cy, r * 0.6f, a);
+        if (isDay) sun(cx, cy, r * 0.55f, a, t, intro);
+        else moon(cx, cy, r * 0.6f, a * (0.3f + 0.7f * intro), t, intro);
         return;
     }
     if (part)
     {
-        if (isDay) sun(cx + r * 0.35f, cy - r * 0.3f, r * 0.38f, a);
-        else moon(cx + r * 0.35f, cy - r * 0.35f, r * 0.42f, a);
-        cloud(cx - r * 0.1f, cy + r * 0.1f, r * 0.55f, W_CLOUD, a);
+        if (isDay) sun(cx + r * 0.35f, cy - r * 0.3f, r * 0.38f, a, t, intro);
+        else moon(cx + r * 0.35f, cy - r * 0.35f, r * 0.42f, a * (0.3f + 0.7f * intro), t, intro);
+        cloud(cx - r * 0.1f + drift + inX, cy + r * 0.1f, r * 0.55f, W_CLOUD, a * (0.3f + 0.7f * intro));
         return;
     }
     if (fog)
     {
         for (k = 0; k < 3; k++)
-            UiRoundRect(cx - r * (0.8f - 0.15f * (k & 1)), cy - r * 0.45f + k * r * 0.42f, r * (1.6f - 0.3f * (k & 1)), r * 0.16f, r * 0.08f,
-                        UiAlpha(W_CLOUD, a), UiAlpha(W_CLOUD, a));
+        {
+            const float slide = moving ? sinf(t * 0.7f + k * 1.4f) * r * 0.15f : 0.0f;
+            UiRoundRect(cx - r * (0.8f - 0.15f * (k & 1)) + slide, cy - r * 0.45f + k * r * 0.42f, r * (1.6f - 0.3f * (k & 1)), r * 0.16f, r * 0.08f,
+                        UiAlpha(wcol(W_CLOUD), a * intro), UiAlpha(wcol(W_CLOUD), a * intro));
+        }
         return;
     }
-    cloud(cx, cy - ((rain || snow || storm) ? r * 0.25f : 0), r * 0.62f, rain || snow || storm ? W_DARK : W_CLOUD, a);
-    if (rain)
+    if (!rain && !snow && !storm && moving)
+    {
+        // overcast: a second cloud behind, the two drifting past each other
+        cloud(cx - r * 0.35f - drift - inX, cy - r * 0.3f, r * 0.45f, W_DARK, a * 0.8f * intro);
+    }
+    cloud(cx + (rain || snow || storm ? 0 : drift + inX), cy - ((rain || snow || storm) ? r * 0.25f : 0) - (1 - intro) * r * 0.3f, r * 0.62f,
+          rain || snow || storm ? W_DARK : W_CLOUD, a * (0.3f + 0.7f * intro));
+    if (rain || storm)
         for (k = 0; k < 3; k++)
         {
-            const float x = cx - r * 0.45f + k * r * 0.45f;
-            UiLine(x, cy + r * 0.5f, x - r * 0.15f, cy + r * 0.85f, r * 0.11f > 1.5f ? r * 0.11f : 1.5f, UiAlpha(W_RAIN, a));
+            // the drops fall from the cloud and fade (still: at their places)
+            const float ph = moving ? fmodf(t * 1.6f + k * 0.33f, 1.0f) : 0.0f, x = cx - r * 0.45f + k * r * 0.45f, y = cy + r * (0.5f + 0.45f * ph);
+            UiLine(x - r * 0.08f * ph, y, x - r * 0.15f - r * 0.08f * ph, y + r * 0.35f, r * 0.11f > 1.5f ? r * 0.11f : 1.5f, UiAlpha(wcol(W_RAIN), a * intro * (1 - ph * 0.8f)));
         }
     if (snow)
-        for (k = 0; k < 3; k++) UiCircle(cx - r * 0.45f + k * r * 0.45f, cy + r * 0.7f, r * 0.1f > 1.5f ? r * 0.1f : 1.5f, UiAlpha(D3DCOLOR_ARGB(255, 255, 255, 255), a));
-    if (storm)
+        for (k = 0; k < 3; k++)
+        {
+            const float ph = moving ? fmodf(t * 0.7f + k * 0.33f, 1.0f) : 0.0f, sway = moving ? sinf(t * 2.0f + k) * r * 0.08f : 0.0f;
+            UiCircle(cx - r * 0.45f + k * r * 0.45f + sway, cy + r * (0.55f + 0.4f * ph), r * 0.1f > 1.5f ? r * 0.1f : 1.5f,
+                     UiAlpha(D3DCOLOR_ARGB(255, 255, 255, 255), a * intro * (1 - ph * 0.7f)));
+        }
+    if (storm && (!moving || fmodf(t, 2.2f) < 0.18f || (fmodf(t, 2.2f) > 0.34f && fmodf(t, 2.2f) < 0.46f)))
     {
-        const float t = r * 0.12f > 1.5f ? r * 0.12f : 1.5f;
-        UiLine(cx + r * 0.1f, cy + r * 0.35f, cx - r * 0.12f, cy + r * 0.68f, t, UiAlpha(W_SUN, a));
-        UiLine(cx - r * 0.12f, cy + r * 0.68f, cx + r * 0.12f, cy + r * 0.68f, t, UiAlpha(W_SUN, a));
-        UiLine(cx + r * 0.12f, cy + r * 0.68f, cx - r * 0.08f, cy + r * 1.0f, t, UiAlpha(W_SUN, a));
+        // the lightning: two quick flashes every couple of seconds (always there when still)
+        const float th = r * 0.12f > 1.5f ? r * 0.12f : 1.5f;
+        UiLine(cx + r * 0.1f, cy + r * 0.35f, cx - r * 0.12f, cy + r * 0.68f, th, UiAlpha(wcol(W_SUN), a));
+        UiLine(cx - r * 0.12f, cy + r * 0.68f, cx + r * 0.12f, cy + r * 0.68f, th, UiAlpha(wcol(W_SUN), a));
+        UiLine(cx + r * 0.12f, cy + r * 0.68f, cx - r * 0.08f, cy + r * 1.0f, th, UiAlpha(wcol(W_SUN), a));
     }
 }
+
+void WeatherIcon(int code, int isDay, float cx, float cy, float r, float a) { WeatherIconAnim(code, isDay, cx, cy, r, a, -1.0f, 1.0f); }
 
 // A temperature with its degree sign (a small ring: the font has none) from x; returns the width.
 static float temp_draw(int font, float size, float x, float cy, D3DCOLOR col, float celsius, int align)
@@ -570,8 +644,15 @@ static void keyboard(void)
     if (XShowKeyboardUI(0, VKBD_DEFAULT, L"", L"A\x00F1" L"adir ciudad", L"El nombre de la ciudad", s_kbW, 64, &s_kbOv) == ERROR_IO_PENDING) s_mode = 1;
 }
 
+// The screen's motion: when it opened (the cards come up one after another), when the city chosen changed (its
+// backdrop fades in, its days show themselves one by one).
+static float s_openAt, s_selAt;
+static int s_selSeen = -1;
+
 void WeatherScreenOpen(void)
 {
+    s_openAt = UiTime();
+    s_selSeen = -1;
     s_viewN = WeatherGet(s_view);
     s_mode = 0;
     if (s_sel >= s_viewN) s_sel = 0;
@@ -671,6 +752,104 @@ static void draw_results(void)
     DrawFooter(n ? "A:A\xC3\xB1" "adir|X:Escribir otra|B:Cancelar" : "X:Escribir otra|B:Cancelar", "Open-Meteo");
 }
 
+static float clamp01(float x) { return x < 0 ? 0 : x > 1 ? 1 : x; }
+static float ease_back(float x)
+{
+    // 0 to 1 a little past it and back (a pop)
+    x = clamp01(x) - 1;
+    return 1 + 2.70158f * x * x * x + 1.70158f * x * x;
+}
+
+// The chosen city's weather over the whole screen, behind the cards (`a` its fade in): a starry night, the sun's
+// glow and slow rays, clouds drifting by, rain or snow falling, a storm's flashes.
+static void sky_draw(const WeatherCity *c, float t, float a)
+{
+    static float px[120], py[120], pk[120];
+    static int made;
+    const int code = c->code, clear = code <= 2, rain = (code >= 51 && code <= 67) || (code >= 80 && code <= 82) || code >= 95;
+    const int snow = (code >= 71 && code <= 77) || code == 85 || code == 86, storm = code >= 95;
+    int i;
+    if (!made)
+    {
+        unsigned s = 0x2545F491u;
+        for (i = 0; i < 120; i++)
+        {
+            s = s * 1664525u + 1013904223u; px[i] = (float)(s >> 8) / 16777216.0f;
+            s = s * 1664525u + 1013904223u; py[i] = (float)(s >> 8) / 16777216.0f;
+            s = s * 1664525u + 1013904223u; pk[i] = (float)(s >> 8) / 16777216.0f;
+        }
+        made = 1;
+    }
+    if (!c->ok) return;
+    {
+        // the sky itself, over the menus' backdrop (an animated one showed through and hid the weather): night blue,
+        // day blue, grey under clouds, slate in the rain, pale in the snow, near black in a storm
+        D3DCOLOR top, bot;
+        if (storm) { top = D3DCOLOR_ARGB(240, 14, 16, 26); bot = D3DCOLOR_ARGB(240, 34, 38, 54); }
+        else if (rain) { top = D3DCOLOR_ARGB(240, 26, 34, 48); bot = D3DCOLOR_ARGB(240, 48, 58, 76); }
+        else if (snow) { top = D3DCOLOR_ARGB(240, 70, 84, 104); bot = D3DCOLOR_ARGB(240, 118, 130, 148); }
+        else if (!c->isDay) { top = D3DCOLOR_ARGB(240, 3, 6, 22); bot = D3DCOLOR_ARGB(240, 16, 24, 58); }
+        else if (!clear) { top = D3DCOLOR_ARGB(240, 64, 74, 92); bot = D3DCOLOR_ARGB(240, 104, 116, 134); }
+        else { top = D3DCOLOR_ARGB(240, 34, 100, 190); bot = D3DCOLOR_ARGB(240, 96, 160, 220); }
+        UiRoundRect(0, 0, UI_WIDTH, UI_HEIGHT, 0, top, bot);
+    }
+    if (clear && !c->isDay)
+    {
+        // a clear night: stars twinkling across the top
+        for (i = 0; i < 80; i++)
+        {
+            const float tw = 0.3f + 0.7f * fabsf(sinf(t * (0.8f + pk[i]) + pk[i] * 6.28f)), r = 0.8f + 1.4f * pk[i] * tw;
+            UiCircle(px[i] * UI_WIDTH, 70 + py[i] * 380, r, D3DCOLOR_ARGB((int)(200 * tw * a), 255, 255, 255));
+        }
+    }
+    else if (clear)
+    {
+        // the sun: its glow in the corner, wide rays turning slowly
+        const float gr = 150 + 10 * sinf(t * 1.3f);
+        UiShadow(1110 - gr, 130 - gr, gr * 2, gr * 2, gr, 80, D3DCOLOR_ARGB((int)(110 * a), 255, 214, 120));
+        for (i = 0; i < 9; i++)
+        {
+            const float an = i * 0.698f + t * 0.08f;
+            UiLine(1110, 130, 1110 + cosf(an) * 900, 130 + sinf(an) * 900, 34, D3DCOLOR_ARGB((int)(16 * a), 255, 240, 190));
+        }
+    }
+    if (!clear || code == 2)
+        for (i = 0; i < 5; i++)
+        {
+            // clouds drifting by (a few when partly cloudy)
+            const float x = fmodf(i * 330 + t * (18 + 10 * pk[i]), UI_WIDTH + 400) - 200, y = 150 + (i & 1) * 110 + pk[i] * 40;
+            if (code == 2 && i > 1) break;
+            cloud(x, y, 60 + 30 * pk[i], rain || snow ? W_DARK : W_CLOUD, 0.22f * a);
+        }
+    if (rain)
+        for (i = 0; i < 120; i++)
+        {
+            const float sp = 0.6f + 0.8f * pk[i], y = fmodf(py[i] * UI_HEIGHT + t * 900 * sp, UI_HEIGHT), x = fmodf(px[i] * UI_WIDTH - y * 0.15f + UI_WIDTH, UI_WIDTH);
+            UiLine(x, y, x - 3, y + 16 * sp, 1.6f, D3DCOLOR_ARGB((int)(150 * a), 170, 200, 240));
+        }
+    if (snow)
+        for (i = 0; i < 90; i++)
+        {
+            const float sp = 0.5f + 0.7f * pk[i], y = fmodf(py[i] * UI_HEIGHT + t * 60 * sp, UI_HEIGHT), x = px[i] * UI_WIDTH + sinf(t * 1.2f + pk[i] * 9) * 14;
+            UiCircle(x, y, 1.5f + 1.5f * pk[i], D3DCOLOR_ARGB((int)(200 * a), 255, 255, 255));
+        }
+    if (storm)
+    {
+        // two quick flashes every few seconds
+        const float f = fmodf(t, 4.0f);
+        if (f < 0.07f || (f > 0.16f && f < 0.21f)) UiRect(0, 0, UI_WIDTH, UI_HEIGHT, D3DCOLOR_ARGB((int)(70 * a), 230, 235, 255));
+    }
+}
+
+// The chosen city's weather behind everything (main.cpp draws it before the header), fading in when it changes.
+void WeatherSkyDraw(void)
+{
+    const float now = UiTime();
+    if (!s_viewN || s_mode == 2) return;
+    if (s_sel != s_selSeen) { s_selSeen = s_sel; s_selAt = now; }
+    sky_draw(&s_view[s_sel < s_viewN ? s_sel : 0], now, clamp01((now - s_selAt) / 0.6f));
+}
+
 void WeatherScreenDraw(void)
 {
     static const char *const days[] = { "Dom", "Lun", "Mar", "Mi\xC3\xA9", "Jue", "Vie", "S\xC3\xA1" "b" };
@@ -678,6 +857,7 @@ void WeatherScreenDraw(void)
     int i, d;
     float target;
     SYSTEMTIME st;
+    const float now = UiTime();
     if (s_mode == 2) { draw_results(); return; }
     UiText(UI_BOLD, 26, 48, 104, COL_TEXT, "Clima", UI_LEFT);
     if (!s_viewN)
@@ -705,9 +885,11 @@ void WeatherScreenDraw(void)
     for (i = 0; i < s_viewN; i++)
     {
         const WeatherCity *c = &s_view[i];
-        const float x = 48 + (i - s_scroll) * 300, y = 132;
+        const float enter = clamp01((now - s_openAt) * 3.2f - (i - s_scroll) * 0.35f);   // (opening: one after another)
+        const float x = 48 + (i - s_scroll) * 300, y = 132 + (1 - ease_back(enter)) * 50;
         const int sel = i == s_sel;
         if (x < -300 || x > UI_WIDTH) continue;
+        UiSetShift(0, 0, enter);
         if (sel)
         {
             UiRoundRect(x, y, 284, 300, UiPanelRadius(16), D3DCOLOR_ARGB(210, 38, 43, 64), D3DCOLOR_ARGB(210, 32, 36, 54));
@@ -728,7 +910,7 @@ void WeatherScreenDraw(void)
             UiText(UI_REGULAR, 15, x + 142, y + 150, COL_DIM, "Pidiendo el clima" UI_CH_ELLIPSIS, UI_CENTER);
             continue;
         }
-        WeatherIcon(c->code, c->isDay, x + 70, y + 128, 44, 1.0f);
+        WeatherIconAnim(c->code, c->isDay, x + 70, y + 128, 44, 1.0f, now + i * 0.7f, sel ? clamp01((now - s_selAt) / 0.8f) : 1.0f);
         temp_draw(UI_BOLD, 50, x + 130, y + 130, COL_TEXT, c->temp, UI_LEFT);
         UiText(UI_REGULAR, 14, x + 22, y + 200, COL_DIM, WeatherText(c->code), UI_LEFT);
         {
@@ -741,6 +923,7 @@ void WeatherScreenDraw(void)
         text[sizeof(text) - 1] = 0;
         UiText(UI_REGULAR, 12, x + 22, y + 260, COL_DIM, text, UI_LEFT);
     }
+    UiSetShift(0, 0, 1);
     UiClip(0, 0, 0, 0);
     // the chosen city's seven days
     {
@@ -754,7 +937,11 @@ void WeatherScreenDraw(void)
         {
             const float x = 130 + d * 170.0f;
             UiText(UI_BOLD, 13, x, 506, COL_DIM, d == 0 ? "Hoy" : days[(st.wDayOfWeek + d) % 7], UI_CENTER);
-            WeatherIcon(c->dayCode[d], 1, x, 546, 20, 1.0f);
+            {
+                // the days show themselves one after another when the city changes, then keep moving
+                const float in = clamp01((now - s_selAt) * 3.0f - d * 0.25f);
+                WeatherIconAnim(c->dayCode[d], 1, x, 546, 20, in, now + d * 0.37f, in);
+            }
             // the highest / the lowest, round the slash
             temp_draw(UI_BOLD, 15, x - 6, 590, COL_TEXT, c->dayMax[d], UI_RIGHT);
             UiText(UI_REGULAR, 15, x, 590, COL_DIM, "/", UI_CENTER);

@@ -445,9 +445,14 @@ static void msg_time(const ChatMsg *m, char *out)
     out[6] = 0;
 }
 
-void ChatScreenDraw(void)
+void ChatScreenClose(void) { InterlockedExchange(&s_open, 0); }
+
+void ChatScreenDraw(void) { ChatScreenDrawAt(76, 0); }
+
+// The chat from `top` down (LAIKA Online's tab: under its tabs, its footer with LB/RB).
+void ChatScreenDrawAt(float top, int embedded)
 {
-    const float px = 48, py = 76, pw = 860, ph = 470, ox = 920, ow = UI_WIDTH - 48 - ox;
+    const float px = 48, py = top, pw = 860, ph = 470 - (top - 76), ox = 920, ow = UI_WIDTH - 48 - ox;
     static OnlineState on;
     char text[300], fit[300], tm[8];
     int i, me = linked();
@@ -551,6 +556,8 @@ void ChatScreenDraw(void)
             }
         DrawFooter("A:Enviar|B:Cerrar", NULL);
     }
+    else if (embedded && me) DrawFooter("A:Escribir|X:Mensajes r\xC3\xA1pidos|Y:Emojis|LB/RB:Secci\xC3\xB3n|B:Volver", NULL);
+    else if (embedded) DrawFooter("A:Vincular perfil|LB/RB:Secci\xC3\xB3n|B:Volver", NULL);
     else if (me) DrawFooter("A:Escribir|X:Mensajes r\xC3\xA1pidos|Y:Emojis|DPAD:Anteriores|B:Volver", NULL);
     else DrawFooter("A:Vincular perfil|DPAD:Anteriores|B:Volver", NULL);
 }

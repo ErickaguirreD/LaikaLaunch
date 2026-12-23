@@ -253,7 +253,7 @@ static void lists_build(void)
     {
         // first, the channels in the content's language (from everywhere)
         static const char *const names[LANG_COUNT] = { "En espa\xC3\xB1ol", "En ingl\xC3\xA9s", "En portugu\xC3\xA9s", "En franc\xC3\xA9s", "En alem\xC3\xA1n",
-                                                       "En italiano", "En ruso", "En \xC3\xA1rabe" };
+                                                       "En italiano", "En ruso", "En \xC3\xA1rabe", "En chino", "En chino" };
         TvList *l = &s_lists[s_listN++];
         const int cl = ContentLang();
         copy(l->name, L(names[cl >= 0 && cl < LANG_COUNT ? cl : 0]), sizeof(l->name));

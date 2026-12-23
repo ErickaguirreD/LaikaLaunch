@@ -91,14 +91,14 @@ int ContentLang(void) { return g_settings.contentLang >= 0 && g_settings.content
 
 const char *ContentLangRadio(void)
 {
-    static const char *const names[LANG_COUNT] = { "spanish", "english", "portuguese", "french", "german", "italian", "russian", "arabic" };
+    static const char *const names[LANG_COUNT] = { "spanish", "english", "portuguese", "french", "german", "italian", "russian", "arabic", "chinese", "chinese" };
     const int l = ContentLang();
     return l >= 0 && l < LANG_COUNT ? names[l] : "spanish";
 }
 
 const char *ContentLangIso3(void)
 {
-    static const char *const codes[LANG_COUNT] = { "spa", "eng", "por", "fra", "deu", "ita", "rus", "ara" };
+    static const char *const codes[LANG_COUNT] = { "spa", "eng", "por", "fra", "deu", "ita", "rus", "ara", "zho", "zho" };
     const int l = ContentLang();
     return l >= 0 && l < LANG_COUNT ? codes[l] : "spa";
 }

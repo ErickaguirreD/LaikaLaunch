@@ -18,6 +18,7 @@
 #include "xb_online_logo.h"
 #include "xb_logo_variants.h"
 #include "xb_ui_atlas.h"
+#include "xb_ui_cjk.h"
 #include "xb_ui_fonts.h"
 
 // stb_image (public domain / MIT, third_party/stb/): the wallpapers' JPEG, PNG
@@ -40,7 +41,7 @@
 // One vertex: position (pixels, turned into clip space here), colour, t and p.
 // Shapes: t = (x, y from the shape's centre, 0, half ring width or 0),
 //         p = (half width, half height, corner radius, edge width).
-// Atlas:  t = (u, v, 1, 0), p = (screen pixels per unit of the field, edge offset, 0, 1).
+// Atlas:  t = (u, v, 1, 0), p = (screen pixels per unit of the field, edge offset, 0 or 1: the Chinese atlas, 1).
 struct UiVtx
 {
     float x, y;
@@ -74,11 +75,13 @@ static const char s_uiVs[] =
 static const char s_uiPs[] =
     "sampler atlas : register(s0);\n"
     "sampler image : register(s1);\n"
+    "sampler cjk : register(s4);\n"
     "float4 main(float4 col : COLOR0, float4 t : TEXCOORD0, float4 p : TEXCOORD1) : COLOR\n"
     "{\n"
     "  [branch] if (t.z > 0.5 && t.z < 1.5)\n"
     "  {\n"
-    "    float text = saturate((tex2D(atlas, t.xy).x - 0.5) * p.x + p.y);\n"
+    "    float f = p.z > 0.5 ? tex2D(cjk, t.xy).x : tex2D(atlas, t.xy).x;\n"
+    "    float text = saturate((f - 0.5) * p.x + p.y);\n"
     "    return float4(col.rgb, col.a * text);\n"
     "  }\n"
     "  float2 q = abs(t.xy) - p.xy + p.z;\n"
@@ -115,6 +118,11 @@ static const UiAtlasRect *s_logoTab = s_atlasLogo;
 static const unsigned char *s_rle = s_atlasRle;
 static unsigned s_rleSize = sizeof(s_atlasRle);
 static int s_atlasH = UI_ATLAS_H;
+// Chinese (xb_ui_cjk.h), on texture unit 4 whatever the font: s_cjkAtlas[s_cjkSet], the traditional one in zh-tw
+// (UiSetCjk), the simplified one otherwise - so the language list shows both names. NULL: '?' as before.
+static IDirect3DTexture9 *s_cjk;
+static int s_cjkSet = -1, s_cjkWant;
+static const UiCjkAtlas *s_cjkTab;
 static IDirect3DVertexShader9 *s_vs;
 static IDirect3DPixelShader9 *s_ps;
 static IDirect3DVertexDeclaration9 *s_decl;
@@ -144,18 +152,20 @@ static LPD3DXBUFFER compile(const char *src, const char *profile)
     return code;
 }
 
-static int make_atlas(IDirect3DDevice9 *dev)
+// An 8-bit field texture from its RLE (xb_ui_atlas.h's coding); NULL if it could not be made or the data ran short.
+static IDirect3DTexture9 *rle_texture(IDirect3DDevice9 *dev, int w, int h, const unsigned char *rle, unsigned size)
 {
     D3DLOCKED_RECT lr;
-    const unsigned char *src = s_rle, *end = s_rle + s_rleSize;
+    IDirect3DTexture9 *tex = NULL;
+    const unsigned char *src = rle, *end = rle + size;
     int x = 0, y = 0;
     u8 *row;
-    if (FAILED(dev->CreateTexture(UI_ATLAS_W, s_atlasH, 1, 0, D3DFMT_LIN_L8, D3DPOOL_DEFAULT, &s_atlas, NULL)) || !s_atlas)
-        return 0;
-    if (FAILED(s_atlas->LockRect(0, &lr, NULL, 0))) return 0;
+    if (FAILED(dev->CreateTexture(w, h, 1, 0, D3DFMT_LIN_L8, D3DPOOL_DEFAULT, &tex, NULL)) || !tex)
+        return NULL;
+    if (FAILED(tex->LockRect(0, &lr, NULL, 0))) { tex->Release(); return NULL; }
     row = (u8 *)lr.pBits;
     // Run-length decoding straight into the texture, row by row (the pitch may exceed the width).
-    while (src < end && y < s_atlasH)
+    while (src < end && y < h)
     {
         int c = *src++, n, i;
         if (c < 128)
@@ -164,7 +174,7 @@ static int make_atlas(IDirect3DDevice9 *dev)
             for (i = 0; i < n && src < end; i++)
             {
                 row[x] = *src++;
-                if (++x == UI_ATLAS_W) { x = 0; y++; row = (u8 *)lr.pBits + y * lr.Pitch; if (y == s_atlasH) break; }
+                if (++x == w) { x = 0; y++; row = (u8 *)lr.pBits + y * lr.Pitch; if (y == h) break; }
             }
         }
         else
@@ -174,13 +184,40 @@ static int make_atlas(IDirect3DDevice9 *dev)
             for (i = 0; i < n; i++)
             {
                 row[x] = v;
-                if (++x == UI_ATLAS_W) { x = 0; y++; row = (u8 *)lr.pBits + y * lr.Pitch; if (y == s_atlasH) break; }
+                if (++x == w) { x = 0; y++; row = (u8 *)lr.pBits + y * lr.Pitch; if (y == h) break; }
             }
         }
     }
-    s_atlas->UnlockRect(0);
-    return y == s_atlasH;
+    tex->UnlockRect(0);
+    if (y != h) { tex->Release(); return NULL; }
+    return tex;
 }
+
+static int make_atlas(IDirect3DDevice9 *dev)
+{
+    s_atlas = rle_texture(dev, UI_ATLAS_W, s_atlasH, s_rle, s_rleSize);
+    return s_atlas != NULL;
+}
+
+// The Chinese atlas UiSetCjk asked for, made in place of the other one (~2 MB each: only one kept).
+static void cjk_apply(IDirect3DDevice9 *dev)
+{
+    const UiCjkAtlas *a = &s_cjkAtlas[s_cjkWant ? 1 : 0];
+    s_cjkSet = s_cjkWant;
+    if (s_cjk)
+    {
+        dev->SetTexture(4, NULL);
+        dev->BlockUntilIdle();
+        s_cjk->Release();
+        s_cjk = NULL;
+    }
+    s_cjkTab = NULL;
+    s_cjk = rle_texture(dev, UI_CJK_W, a->height, a->rle, a->rleSize);
+    if (s_cjk) s_cjkTab = a;
+    else H64_WARN("[ui] chinese atlas %d failed", s_cjkSet);
+}
+
+void UiSetCjk(int traditional) { s_cjkWant = traditional ? 1 : 0; }
 
 static int init_resources(IDirect3DDevice9 *dev)
 {
@@ -302,6 +339,7 @@ void UiBegin(IDirect3DDevice9 *dev)
     s_quads = 0;
     if (!s_dev) return;
     if (s_fontWant != s_fontSet) font_apply(dev);
+    if (s_cjkWant != s_cjkSet) cjk_apply(dev);
     if (!s_deadTex.empty()) dead_textures_collect(dev, 0);   // released pictures the GPU is done with
     UiTime();
     vp.X = 0; vp.Y = 0; vp.Width = s_bbW; vp.Height = s_bbH; vp.MinZ = 0.0f; vp.MaxZ = 1.0f;
@@ -321,6 +359,12 @@ void UiBegin(IDirect3DDevice9 *dev)
             dev->SetSamplerState(u, D3DSAMP_MAGFILTER, D3DTEXF_LINEAR);
             dev->SetSamplerState(u, D3DSAMP_MIPFILTER, D3DTEXF_NONE);
         }
+        dev->SetTexture(4, s_cjk ? s_cjk : s_atlas);
+        dev->SetSamplerState(4, D3DSAMP_ADDRESSU, D3DTADDRESS_CLAMP);
+        dev->SetSamplerState(4, D3DSAMP_ADDRESSV, D3DTADDRESS_CLAMP);
+        dev->SetSamplerState(4, D3DSAMP_MINFILTER, D3DTEXF_LINEAR);
+        dev->SetSamplerState(4, D3DSAMP_MAGFILTER, D3DTEXF_LINEAR);
+        dev->SetSamplerState(4, D3DSAMP_MIPFILTER, D3DTEXF_NONE);
     }
     dev->SetRenderState(D3DRS_ZENABLE, FALSE);
     dev->SetRenderState(D3DRS_ZWRITEENABLE, FALSE);
@@ -1805,6 +1849,18 @@ static const UiAtlasGlyph *glyph(int font, u32 c)
     const UiAtlasGlyph *g = s_glyphTab[font ? 1 : 0];
     if (c == 0xA0 || (c >= 0x2000 && c <= 0x200A) || c == 0x202F || c == 0x205F || c == 0x3000) c = ' ';   // other spaces (no-break, thin...): a space
     if (c >= 32 && c < 127) return &g[c - 32];   // ASCII: the first 95, in order
+    if (c >= 0x2E80 && s_cjkTab)
+    {
+        // Chinese: its own atlas (one weight for both; draw_glyph tells them apart by the pointer).
+        int a = 0, b = s_cjkTab->count - 1;
+        while (a <= b)
+        {
+            int mid = (a + b) >> 1;
+            if (s_cjkTab->code[mid] == c) return &s_cjkTab->glyph[mid];
+            if (s_cjkTab->code[mid] < c) a = mid + 1;
+            else b = mid - 1;
+        }
+    }
     while (lo <= hi)
     {
         int mid = (lo + hi) >> 1;
@@ -1910,9 +1966,20 @@ static void ui_bidi(u32 *c, int n)
     }
 }
 
-static void draw_glyph(const UiAtlasGlyph *g, float *x, float baseline, float k, const float *p, D3DCOLOR color)
+static int is_cjk_glyph(const UiAtlasGlyph *g) { return s_cjkTab && g >= s_cjkTab->glyph && g < s_cjkTab->glyph + s_cjkTab->count; }
+
+// `pc`: p for the Chinese atlas (its unit, bold drawn wider).
+static void draw_glyph(const UiAtlasGlyph *g, float *x, float baseline, float k, const float *p, const float *pc, D3DCOLOR color)
 {
-    if (g->w)
+    if (g->w && is_cjk_glyph(g))
+    {
+        // Rectangle in the Chinese atlas's pixels (UI_CJK_BASE per em), the rest in UI_ATLAS_BASE units.
+        const float kc = k * UI_ATLAS_BASE / UI_CJK_BASE, h = (float)s_cjkTab->height;
+        float gx = *x + g->left * k, gy = baseline + g->top * k;
+        quad(gx, gy, gx + g->w * kc, gy + g->h * kc, (float)g->x / UI_CJK_W, (float)g->y / h,
+             (float)(g->x + g->w) / UI_CJK_W, (float)(g->y + g->h) / h, 1.0f, 0.0f, pc, color, color);
+    }
+    else if (g->w)
     {
         float gx = *x + g->left * k, gy = baseline + g->top * k;
         quad(gx, gy, gx + g->w * k, gy + g->h * k, (float)g->x / UI_ATLAS_W, (float)g->y / s_atlasH,
@@ -1924,7 +1991,7 @@ static void draw_glyph(const UiAtlasGlyph *g, float *x, float baseline, float k,
 // One line; `range` scales the edge sharpness (1: crisp), `bias` the edge offset.
 static void draw_line(int font, float size, float x, float baseline, D3DCOLOR color, const char *s, int n, float range, float bias)
 {
-    float k = size / UI_ATLAS_BASE, p[4];
+    float k = size / UI_ATLAS_BASE, p[4], pc[4];
     const char *end = s + n;
     u32 cps[UI_BIDI_MAX];
     int count = 0, rtl = 0, i;
@@ -1942,6 +2009,11 @@ static void draw_line(int font, float size, float x, float baseline, D3DCOLOR co
     }
     p[2] = 0.0f;
     p[3] = 1.0f;
+    // Chinese has one weight: the bold one's edge pushed out (p.y adds screen pixels to the field's distance).
+    pc[0] = p[0];
+    pc[1] = p[1] + (font && range >= 0 ? size * 0.025f : 0.0f);
+    pc[2] = 1.0f;
+    pc[3] = 1.0f;
     while (s < end)
     {
         u32 c = utf8_next(&s, end);
@@ -1951,12 +2023,12 @@ static void draw_line(int font, float size, float x, float baseline, D3DCOLOR co
         {
             // A very long line: shown in pieces of UI_BIDI_MAX characters.
             if (rtl) ui_bidi(cps, count);
-            for (i = 0; i < count; i++) draw_glyph(glyph(font, cps[i]), &x, baseline, k, p, color);
+            for (i = 0; i < count; i++) draw_glyph(glyph(font, cps[i]), &x, baseline, k, p, pc, color);
             count = rtl = 0;
         }
     }
     if (rtl) ui_bidi(cps, count);
-    for (i = 0; i < count; i++) draw_glyph(glyph(font, cps[i]), &x, baseline, k, p, color);
+    for (i = 0; i < count; i++) draw_glyph(glyph(font, cps[i]), &x, baseline, k, p, pc, color);
 }
 
 static float text_impl(int font, float size, float x, float cy, D3DCOLOR color, const char *text, int align, float range, float bias)
@@ -2037,6 +2109,42 @@ void UiTextFit(int font, float size, float maxW, const char *text, char *out, in
     memcpy(out + cut, UI_CH_ELLIPSIS, ellBytes + 1);
 }
 
+// Chinese signs that never end a line (opening) or start one (closing).
+static int cjk_opens(u32 c) { return c == 0xFF08 || c == 0x300C || c == 0x300E || c == 0x300A || c == 0x3010; }
+static int cjk_closes(u32 c)
+{
+    return c == 0x3001 || c == 0x3002 || c == 0xFF0C || c == 0xFF1A || c == 0xFF1B || c == 0xFF01 || c == 0xFF1F ||
+           c == 0xFF09 || c == 0x300D || c == 0x300F || c == 0x300B || c == 0x3011 || c == 0x2026;
+}
+
+// The end of the word at q: the next space or line break; Chinese has none, so each of its characters is a word of
+// its own (with the opening signs before it and the closing ones after it).
+static const char *wrap_word_end(const char *q)
+{
+    int take = 1;   // a Chinese character belongs to this word: at its start, or after an opening sign
+    while (*q && *q != ' ' && *q != '\n')
+    {
+        const char *r = q;
+        u32 c = utf8_next(&r, q + utf8_len(q));
+        if (cjk_opens(c)) { q = r; take = 1; continue; }
+        if (c >= 0x2E80 && !cjk_closes(c))
+        {
+            if (!take) break;
+            q = r;
+            while (*q)
+            {
+                r = q;
+                if (!cjk_closes(utf8_next(&r, q + utf8_len(q)))) break;
+                q = r;
+            }
+            break;
+        }
+        q = r;
+        take = 0;
+    }
+    return q;
+}
+
 int UiTextWrap(int font, float size, float maxW, int maxLines, const char *text, char *out, int outSize)
 {
     int lines = 0, used = 0;
@@ -2052,12 +2160,11 @@ int UiTextWrap(int font, float size, float maxW, int maxLines, const char *text,
         end = p;
         for (;;)
         {
-            const char *q = end;
-            while (*q && *q != ' ' && *q != '\n') q++;
+            const char *q = wrap_word_end(end);
             if (line_width(font, size, p, (int)(q - p)) > maxW) break;
             lastFit = q;
             if (!*q || *q == '\n') break;
-            end = q + 1;
+            end = *q == ' ' ? q + 1 : q;
         }
         if (!lastFit)
         {

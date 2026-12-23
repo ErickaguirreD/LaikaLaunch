@@ -7,7 +7,7 @@
 #define ONLINE_MAX_USERS 60
 #define ONLINE_MAX_ROOMS 30
 
-struct OnlineUser { char name[24]; char country[4]; int avatar; char status[44]; int inRoom; int playingS; };
+struct OnlineUser { char name[24]; char country[4]; int avatar; char status[44]; int inRoom; int playingS, ms, minutes; };   // ms, minutes: -1 not told
 struct OnlineRoom { char host[24]; int avatar, players, size, locked; char game[64]; char name[44]; };
 struct OnlineGame { char game[64]; int seconds; char players[124]; };
 

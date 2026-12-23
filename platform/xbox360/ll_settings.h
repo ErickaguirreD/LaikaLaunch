@@ -52,12 +52,18 @@ struct Settings
     int fanAtStart;         // the manual speeds set when LAUNCH starts
     int saverMinutes;       // the screen saver after this long untouched (0: never)
     int noticeRooms, noticeGames, noticePlayers;   // LAIKA Online's notices
+    // the plugin (platform/xbox360/plugin, it reads them from settings.ini): LAIKA's notices inside the games (off at first),
+    // which ones; the Guide's temperatures and its LAIKA Online button
+    int gameNotices, gameInvites, gameMsgs, gameFriends;
+    int plugTemps, plugOnline;
     int discAction;         // DISC_ASK / DISC_PLAY / DISC_NOTHING: a game disc put in the tray
     int uiRes;              // UIRES_*: the back buffer LAUNCH draws into (from the next start)
     int uiZoom;             // 80..110 percent: the whole interface scaled around the screen's middle (TVs that cut the edges)
     int menuStyle;          // MENUSTYLE_*: START's look
     int weatherChip;        // the weather next to the clock
     int homeStyle;          // HOME_*: the home's look (BACK on it changes it)
+    int homeHints;          // the home's buttons at its foot (START > Interfaz), every style
+    int viewLock;           // the views locked (START > Interfaz): BACK changes neither the home's style nor a list's view
     int startTab;           // what opens at start: 0 the home, else a library tab (main.cpp TAB_*: Xbox 360 .. Emuladores)
     int homeHide;           // the home's sections hidden (START > Interfaz), a bit per DOCK_* (main.cpp); one always stays
     int lang;               // LANG_* (ll_lang.h); -1 the console's
@@ -78,7 +84,7 @@ enum { VIEW_CAROUSEL = 0, VIEW_GRID, VIEW_LIST, VIEW_SPOTLIGHT, VIEW_SHELF, VIEW
 enum { DISC_ASK = 0, DISC_PLAY, DISC_NOTHING, DISC_ACTION_COUNT };
 enum { UIRES_480 = 0, UIRES_720, UIRES_1080, UIRES_COUNT };
 enum { MENUSTYLE_TILES = 0, MENUSTYLE_ROW, MENUSTYLE_COUNT };
-enum { HOME_GREET = 0, HOME_CLOCK, HOME_LIST, HOME_CHANNELS, HOME_TILES, HOME_COUNT };   // CHANNELS: a row per section
+enum { HOME_GREET = 0, HOME_CLOCK, HOME_LIST, HOME_CHANNELS, HOME_TILES, HOME_X360, HOME_COUNT };   // CHANNELS: a row per section; X360: tabs over tiles
 enum { TEMPS_OFF = 0, TEMPS_CPU_GPU, TEMPS_ALL, TEMPS_COUNT };
 
 enum { NAMELANG_AUTO = 0, NAMELANG_ES, NAMELANG_EN, NAMELANG_PT, NAMELANG_FR, NAMELANG_DE, NAMELANG_IT, NAMELANG_JA, NAMELANG_COUNT };

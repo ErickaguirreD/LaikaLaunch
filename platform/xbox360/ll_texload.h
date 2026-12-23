@@ -8,7 +8,7 @@
 
 #include <xtl.h>
 
-enum { TEX_COVER = 0, TEX_BACKGROUND, TEX_BLURRED, TEX_CINEMA, TEX_FANART, TEX_GRADIENT };   // TEX_GRADIENT: the cover's colours, 2 x 3 (stretched: a gradient)   // TEX_CINEMA: the cover cut wide and blurred (the cinema view without fan art); TEX_FANART: the background picture as it is, for a card (Mosaico's)
+enum { TEX_COVER = 0, TEX_BACKGROUND, TEX_BLURRED, TEX_CINEMA, TEX_FANART, TEX_GRADIENT, TEX_THUMB };   // TEX_THUMB: the fan art made 320 x 180 (a card)   // TEX_GRADIENT: the cover's colours, 2 x 3 (stretched: a gradient)   // TEX_CINEMA: the cover cut wide and blurred (the cinema view without fan art); TEX_FANART: the background picture as it is, for a card (Mosaico's)
 
 struct TexResult
 {

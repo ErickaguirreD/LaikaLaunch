@@ -14,6 +14,8 @@ void LLAvatar(float cx, float cy, float r, int avatar, const char *name);
 int LLAvatarPremium(int avatar);
 // "Avatar premium": a gold tag from x, centred on cy, its text `size` high; returns its width.
 float LLPremiumTag(float x, float cy, float size);
+// A country's flag (every country's), h tall, its left edge at x: its width, 0 without one.
+float LLFlag(const char *code, float x, float cy, float h);
 // The avatars one can choose, in LAIKA 64's picker's tabs (the animated ones first): a tab's name, how many, the k-th's
 // number; the tab (and its place in it) an avatar is in.
 #define LL_AVATAR_TABS 9

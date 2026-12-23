@@ -18,6 +18,7 @@
 #include "xb_avatars2.h"
 #include "xb_avatars3.h"
 #include "xb_avatar_laika.h"
+#include "ll_country_flags.h"
 #include "xb_avatar_custom.h"
 #pragma warning(pop)
 
@@ -209,4 +210,21 @@ int LLMyLaika(char *tag, int tagSize, int *avatar)
     tag[tagSize - 1] = 0;
     *avatar = s_avatar;
     return 1;
+}
+
+// A country's flag (every country's, ll_country_flags.h - tools/gen_flags.js) at (x, cy - h/2), h tall: its width, 0 for a country without one.
+float LLFlag(const char *code, float x, float cy, float h)
+{
+    static IDirect3DTexture9 *tex[FLAG_COUNTRIES];
+    static unsigned char tried[FLAG_COUNTRIES];
+    const float w = h * FLAG_W / FLAG_H;
+    int k;
+    if (!code || !code[0]) return 0;
+    for (k = 0; k < FLAG_COUNTRIES; k++)
+        if (!_stricmp(code, s_flagCodes[k])) break;
+    if (k == FLAG_COUNTRIES) return 0;
+    if (!tex[k] && !tried[k] && LLDevice()) { tried[k] = 1; tex[k] = UiImageCreate(LLDevice(), s_flagRgba[k], FLAG_W, FLAG_H); }
+    if (!tex[k]) return 0;
+    UiImage(tex[k], x, cy - h * 0.5f, w, h, 2, D3DCOLOR_ARGB(255, 255, 255, 255));
+    return w;
 }

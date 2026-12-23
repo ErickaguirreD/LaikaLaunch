@@ -25,6 +25,8 @@ extern Settings g_settings;
 IDirect3DDevice9 *LLDevice(void);
 
 void Toast(const char *text);
+// A title's cover by its ID from the library's cache (asked when missing): 1 when drawn.
+int CoverDrawById(DWORD titleId, float x, float y, float w, float h, float r);
 // Starts a title: an .xex or a package (Games on Demand, Arcade); returns only when it did not start (main.cpp).
 void LaunchImage(const char *path);
 // A package (Games on Demand, Arcade): an STFS file ("CON ", "LIVE", "PIRS") (main.cpp).
@@ -66,6 +68,8 @@ enum
     ROW_NROOMS, ROW_NGAMES, ROW_NPLAYERS,
     ROW_HOMESTYLE, ROW_FTP, ROW_FTPUSER, ROW_FTPPASS, ROW_FTPPORT,
     ROW_LANG, ROW_MUSICORDER,
+    ROW_GNOTICE, ROW_GINVITE, ROW_GMSG, ROW_GFRIEND,   // the plugin's notices inside the games (Online > Avisos en juegos)
+    ROW_PGTEMPS, ROW_PGONLINE, ROW_PANYDASH,           // the plugin (Consola > Plugin de LAUNCH)
     ROW_BGBLUR,   // (in no page since 2026-12: the background is never blurred; kept last, out of the groups' ranges)
     ROW_COUNT
 };

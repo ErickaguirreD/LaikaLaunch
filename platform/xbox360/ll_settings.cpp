@@ -59,6 +59,9 @@ static void defaults(Settings *s)
     s->wallDim = 40;
     s->noticeRooms = 1;
     s->noticeGames = 1;
+    s->gameInvites = s->gameMsgs = 1;
+    s->plugTemps = s->plugOnline = 1;
+    s->homeHints = 1;
     s->uiRes = UIRES_720;
     s->uiZoom = 100;
     s->weatherChip = 1;
@@ -152,12 +155,20 @@ void SettingsLoad(Settings *s)
         else if (!strcmp(line, "noticerooms")) s->noticeRooms = v ? 1 : 0;
         else if (!strcmp(line, "noticegames")) s->noticeGames = v ? 1 : 0;
         else if (!strcmp(line, "noticeplayers")) s->noticePlayers = v ? 1 : 0;
+        else if (!strcmp(line, "gamenotices")) s->gameNotices = v ? 1 : 0;
+        else if (!strcmp(line, "gameinvites")) s->gameInvites = v ? 1 : 0;
+        else if (!strcmp(line, "gamemsgs")) s->gameMsgs = v ? 1 : 0;
+        else if (!strcmp(line, "gamefriends")) s->gameFriends = v ? 1 : 0;
+        else if (!strcmp(line, "plugtemps")) s->plugTemps = v ? 1 : 0;
+        else if (!strcmp(line, "plugonline")) s->plugOnline = v ? 1 : 0;
+        else if (!strcmp(line, "homehints")) s->homeHints = v ? 1 : 0;
         else if (!strcmp(line, "discaction")) s->discAction = clampi(v, 0, DISC_ACTION_COUNT - 1);
         else if (!strcmp(line, "uires")) s->uiRes = clampi(v, 0, UIRES_COUNT - 1);
         else if (!strcmp(line, "uizoom")) s->uiZoom = clampi(v, 80, 110);
         else if (!strcmp(line, "menustyle")) s->menuStyle = clampi(v, 0, MENUSTYLE_COUNT - 1);
         else if (!strcmp(line, "weatherchip")) s->weatherChip = v ? 1 : 0;
         else if (!strcmp(line, "homestyle")) s->homeStyle = clampi(v, 0, HOME_COUNT - 1);
+        else if (!strcmp(line, "viewlock")) s->viewLock = v ? 1 : 0;
         else if (!strcmp(line, "homehide")) s->homeHide = clampi(v, 0, 0xFF);
         else if (!strcmp(line, "starttab")) s->startTab = clampi(v, 0, 5);
         else if (!strcmp(line, "lang")) s->lang = LangFromCode(eq);
@@ -175,7 +186,7 @@ void SettingsLoad(Settings *s)
         else if (!strcmp(line, "musicorder")) s->musicOrder = clampi(v, 0, XB_MUSIC_TRACK);
     }
     fclose(f);
-    s->bgEffect = clampi(s->bgEffect, 0, FxCount() - 1);
+    if (!FxValid(s->bgEffect)) s->bgEffect = 18;   // (BGFX_NEBULA, the default; LAUNCH's own are numbered from 200)
     s->fxSpeed = clampi(s->fxSpeed, 25, 300);
     s->musicMode = clampi(s->musicMode, 0, XB_MUSIC_OFF);
     if (s->musicMode != XB_MUSIC_OFF) s->musicOrder = s->musicMode;
@@ -273,7 +284,10 @@ void SettingsSave(const Settings *s)
         int k;
         fprintf(f, "lang=%s\n", s->lang >= 0 ? LangCode(s->lang) : "auto");
         fprintf(f, "mediavolume=%d\ncontentlang=%d\nvideofit=%d\n", s->mediaVolume, s->contentLang, s->videoFit);
-        fprintf(f, "homehide=%d\nstarttab=%d\n", s->homeHide, s->startTab);
+        fprintf(f, "homehide=%d\nstarttab=%d\nviewlock=%d\n", s->homeHide, s->startTab, s->viewLock);
+        fprintf(f, "gamenotices=%d\ngameinvites=%d\ngamemsgs=%d\ngamefriends=%d\nplugtemps=%d\nplugonline=%d\n", s->gameNotices, s->gameInvites,
+                s->gameMsgs, s->gameFriends, s->plugTemps, s->plugOnline);
+        fprintf(f, "homehints=%d\n", s->homeHints);
         fprintf(f, "wall=%d\nwallfile=%s\nwallfit=%d\nwallsecs=%d\nwalltrans=%d\nwallshuffle=%d\nwalldim=%d\nmusicorder=%d\n", s->wallOn, s->wallFile,
                 s->wallFit, s->wallSecs, s->wallTrans, s->wallShuffle, s->wallDim, s->musicOrder);
         fprintf(f, "tabviews=");
