@@ -903,14 +903,6 @@ void xb_audio_set_music_volume(int percent)
 
 void xb_audio_set_sfx_volume(int percent) { s_sfxVolume = volume_from_percent(percent); }
 
-// DIAG: the preview voice's volume, fade level and whether it is there.
-void xb_audio_preview_diag(float *volume, float *level, int *voice)
-{
-    *volume = s_pvVolume;
-    *level = s_pvLevel;
-    *voice = s_pvVoice != NULL;
-}
-
 void xb_audio_set_preview_volume(int percent)
 {
     s_pvVolume = volume_from_percent(percent);

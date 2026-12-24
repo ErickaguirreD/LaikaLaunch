@@ -19,6 +19,8 @@
 #include "ll_account.h"
 #include "ll_ss.h"
 #include "xb_audio.h"
+#include "xb_game_marks.h"
+#include "../../core/common/h64_png.h"
 
 // ---- LAIKA Online ----
 static OnlineState s_on;   // (large: not on the stack)
@@ -691,6 +693,35 @@ int OnlineTabInput(WORD b)
     return 0;
 }
 
+// What a player plays, marked before it (xb_game_marks.h, proto_insignias_rojo): LAIKA 64's cube, the Xbox 360's ring of
+// light (its plugin told the game), Laika's head for LAIKA Launch itself. The mark's width, 0 with none.
+enum { MARK_NONE = -1, MARK_L64 = 0, MARK_X360, MARK_LAUNCH, MARKS };
+static int game_mark(const char *status, int plat)
+{
+    return !status[0] ? MARK_NONE : !strcmp(status, "LAIKA Launch") ? MARK_LAUNCH : plat == 1 ? MARK_X360 : MARK_L64;
+}
+
+static float draw_mark(int mark, float x, float cy, float h)
+{
+    static IDirect3DTexture9 *tex[MARKS];
+    static int tried[MARKS], tw[MARKS], th[MARKS];
+    static const unsigned char *const png[MARKS] = { s_markCubePng, s_markRingPng, s_markLaikaPng };
+    static const unsigned size[MARKS] = { sizeof(s_markCubePng), sizeof(s_markRingPng), sizeof(s_markLaikaPng) };
+    float w;
+    if (mark < 0 || mark >= MARKS) return 0;
+    if (!tried[mark])
+    {
+        u8 *px = h64_png_decode(png[mark], size[mark], &tw[mark], &th[mark], 128 * 128);
+        tried[mark] = 1;
+        if (px && LLDevice()) tex[mark] = UiImageCreate(LLDevice(), px, tw[mark], th[mark]);
+        free(px);
+    }
+    if (!tex[mark] || !th[mark]) return 0;
+    w = h * tw[mark] / th[mark];
+    UiImage(tex[mark], x, cy - h * 0.5f, w, h, 0, D3DCOLOR_ARGB(255, 255, 255, 255));
+    return w;
+}
+
 // "37 min", "1 h 05 min"
 static void online_since(int s, char *out, int size)
 {
@@ -757,8 +788,12 @@ void OnlineTabDraw(void)
             strncat(line, "  " UI_CH_MIDDOT "  ", sizeof(line) - strlen(line) - 1);
             strncat(line, since, sizeof(line) - strlen(line) - 1);
         }
-        UiTextFit(UI_REGULAR, 12, PL_W - 250, line, text, sizeof(text));
-        UiText(UI_REGULAR, 12, 124, cy + 11.0f, u.status[0] ? COL_PLAYING : COL_DIM, text, UI_LEFT);
+        {
+            // its mark first: the cube, the ring of light, Laika
+            const float mw = draw_mark(game_mark(u.status, u.plat), 124, cy + 11.0f, 18), tx = mw > 0 ? 124 + mw + 6 : 124;
+            UiTextFit(UI_REGULAR, 12, PL_W - 250 - (tx - 124), line, text, sizeof(text));
+            UiText(UI_REGULAR, 12, tx, cy + 11.0f, u.status[0] ? COL_PLAYING : COL_DIM, text, UI_LEFT);
+        }
         // the hours played (LAIKA 64's), the time to the server as a pill: green, yellow, red
         if (u.minutes >= 0)
         {

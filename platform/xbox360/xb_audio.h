@@ -66,8 +66,7 @@ int xb_audio_preview_open(u32 rate, int channels);
 int xb_audio_preview_push(const s16 *pcm, u32 frames);
 // Frames the voice has played since it was opened (the preview's clock).
 u64 xb_audio_preview_played(void);
-void xb_audio_preview_pause(int on);
-void xb_audio_preview_diag(float *volume, float *level, int *voice);   // DIAG   // a film paused: the voice stopped where it is (its clock held)
+void xb_audio_preview_pause(int on);   // a film paused: the voice stopped where it is (its clock held)
 void xb_audio_preview_close(void);
 
 // ---- Interface sounds (Settings > Sound > Interface sounds) ----

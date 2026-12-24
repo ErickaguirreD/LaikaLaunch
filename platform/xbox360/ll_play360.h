@@ -8,3 +8,5 @@
 void Play360Collect(const std::vector<Game> &games);
 // The minutes put aside sent, on a thread of its own (those not sent wait for the next start).
 void Play360Send(void);
+// The library's Xbox 360 and Arcade games' names by title ID, for the plugin to say which one is playing.
+void Play360Names(const std::vector<Game> &games);

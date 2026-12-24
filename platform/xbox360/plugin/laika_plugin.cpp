@@ -419,41 +419,50 @@ static void online_refresh(void)
 // Russian and Chinese only when the console is in that language too (else English: no boxes), Arabic always English
 // (the Xbox 360 has none).
 enum { PT_ONLINE = 0, PT_INVITE_ROOM, PT_INVITE, PT_DM, PT_FRIEND, PT_CASE, PT_COUNT_ON, PT_RANGE, PT_NOBODY, PT_PLAYING, PT_INROOM,
-       PT_OPEN64, PT_INVITES, PT_ONLINE1, PT_TEXTS };   // PT_ONLINE (with PT_ONLINE1): the start's welcome
+       PT_OPEN64, PT_INVITES, PT_ONLINE1, PT_REPLY, PT_SENT, PT_SEND_FAIL, PT_CLOSE_TO_WRITE, PT_TEXTS };   // PT_ONLINE (with PT_ONLINE1): the start's welcome
 enum { PL_ES = 0, PL_EN, PL_PT, PL_FR, PL_DE, PL_IT, PL_RU, PL_ZHCN, PL_ZHTW, PL_LANGS };
 static const WCHAR *const s_ptext[PL_LANGS][PT_TEXTS] = {
     { L"Bienvenido a LAIKA Online \x00B7 %d usuarios conectados", L"%s te invita: %s (sala %s)", L"%s te invita: %s", L"Mensaje de %s en LAIKA 64",
       L"%s se conect\x00F3 a LAIKA Online", L"Chasis", L"%d en l\x00EDnea", L"%d\x2013%d de %d", L"Nadie en l\x00EDnea ahora", L"jugando %d min",
-      L"en sala", L"\x00C1" L"brelo en LAIKA 64", L"invita: %s", L"Bienvenido a LAIKA Online \x00B7 1 usuario conectado" },
+      L"en sala", L"\x00C1" L"brelo en LAIKA 64", L"invita: %s", L"Bienvenido a LAIKA Online \x00B7 1 usuario conectado",
+      L"Responder a %s", L"Mensaje enviado a %s", L"No se pudo enviar a %s", L"Pulsa B y escribe tu respuesta" },
     { L"Welcome to LAIKA Online \x00B7 %d users online", L"%s invites you: %s (room %s)", L"%s invites you: %s", L"Message from %s on LAIKA 64",
       L"%s is now on LAIKA Online", L"Case", L"%d online", L"%d\x2013%d of %d", L"Nobody online right now", L"playing %d min",
-      L"in a room", L"Open it in LAIKA 64", L"invites: %s", L"Welcome to LAIKA Online \x00B7 1 user online" },
+      L"in a room", L"Open it in LAIKA 64", L"invites: %s", L"Welcome to LAIKA Online \x00B7 1 user online",
+      L"Reply to %s", L"Message sent to %s", L"Could not send to %s", L"Press B to write your answer" },
     { L"Bem-vindo ao LAIKA Online \x00B7 %d usu\x00E1rios conectados", L"%s te convida: %s (sala %s)", L"%s te convida: %s", L"Mensagem de %s no LAIKA 64",
       L"%s entrou no LAIKA Online", L"Gabinete", L"%d online", L"%d\x2013%d de %d", L"Ningu\x00E9m online agora", L"jogando %d min",
-      L"em sala", L"Abra no LAIKA 64", L"convida: %s", L"Bem-vindo ao LAIKA Online \x00B7 1 usu\x00E1rio conectado" },
+      L"em sala", L"Abra no LAIKA 64", L"convida: %s", L"Bem-vindo ao LAIKA Online \x00B7 1 usu\x00E1rio conectado",
+      L"Responder a %s", L"Mensagem enviada para %s", L"N\x00E3o foi poss\x00EDvel enviar para %s", L"Aperte B e escreva sua resposta" },
     { L"Bienvenue sur LAIKA Online \x00B7 %d utilisateurs connect\x00E9s", L"%s t'invite : %s (salon %s)", L"%s t'invite : %s", L"Message de %s sur LAIKA 64",
       L"%s s'est connect\x00E9 \x00E0 LAIKA Online", L"Bo\x00EEtier", L"%d en ligne", L"%d\x2013%d sur %d", L"Personne en ligne pour l'instant",
-      L"joue depuis %d min", L"dans un salon", L"Ouvre-le dans LAIKA 64", L"invite : %s", L"Bienvenue sur LAIKA Online \x00B7 1 utilisateur connect\x00E9" },
+      L"joue depuis %d min", L"dans un salon", L"Ouvre-le dans LAIKA 64", L"invite : %s", L"Bienvenue sur LAIKA Online \x00B7 1 utilisateur connect\x00E9",
+      L"R\x00E9pondre \x00E0 %s", L"Message envoy\x00E9 \x00E0 %s", L"Impossible d'envoyer \x00E0 %s", L"Appuie sur B et \x00E9" L"cris ta r\x00E9ponse" },
     { L"Willkommen bei LAIKA Online \x00B7 %d Nutzer online", L"%s l\x00E4" L"dt dich ein: %s (Raum %s)", L"%s l\x00E4" L"dt dich ein: %s", L"Nachricht von %s in LAIKA 64",
       L"%s ist jetzt in LAIKA Online", L"Geh\x00E4use", L"%d online", L"%d\x2013%d von %d", L"Gerade niemand online", L"spielt seit %d Min.",
-      L"in einem Raum", L"In LAIKA 64 \x00F6" L"ffnen", L"l\x00E4" L"dt ein: %s", L"Willkommen bei LAIKA Online \x00B7 1 Nutzer online" },
+      L"in einem Raum", L"In LAIKA 64 \x00F6" L"ffnen", L"l\x00E4" L"dt ein: %s", L"Willkommen bei LAIKA Online \x00B7 1 Nutzer online",
+      L"%s antworten", L"Nachricht an %s gesendet", L"Senden an %s fehlgeschlagen", L"Dr\x00FC" L"ck B und schreib deine Antwort" },
     { L"Benvenuto su LAIKA Online \x00B7 %d utenti connessi", L"%s ti invita: %s (stanza %s)", L"%s ti invita: %s", L"Messaggio di %s su LAIKA 64",
       L"%s \x00E8 entrato in LAIKA Online", L"Case", L"%d online", L"%d\x2013%d di %d", L"Nessuno online ora", L"gioca da %d min",
-      L"in stanza", L"Aprilo in LAIKA 64", L"invita: %s", L"Benvenuto su LAIKA Online \x00B7 1 utente connesso" },
+      L"in stanza", L"Aprilo in LAIKA 64", L"invita: %s", L"Benvenuto su LAIKA Online \x00B7 1 utente connesso",
+      L"Rispondi a %s", L"Messaggio inviato a %s", L"Impossibile inviare a %s", L"Premi B e scrivi la risposta" },
     { L"\x0414\x043E\x0431\x0440\x043E \x043F\x043E\x0436\x0430\x043B\x043E\x0432\x0430\x0442\x044C \x0432 LAIKA Online \x00B7 %d \x0432 \x0441\x0435\x0442\x0438", L"%s \x043F\x0440\x0438\x0433\x043B\x0430\x0448\x0430\x0435\x0442 \x0432\x0430\x0441: %s (\x043A\x043E\x043C\x043D\x0430\x0442\x0430 %s)",
       L"%s \x043F\x0440\x0438\x0433\x043B\x0430\x0448\x0430\x0435\x0442 \x0432\x0430\x0441: %s", L"\x0421\x043E\x043E\x0431\x0449\x0435\x043D\x0438\x0435 \x043E\x0442 %s \x0432 LAIKA 64",
       L"%s \x0442\x0435\x043F\x0435\x0440\x044C \x0432 LAIKA Online", L"\x041A\x043E\x0440\x043F\x0443\x0441", L"%d \x0432 \x0441\x0435\x0442\x0438",
       L"%d\x2013%d \x0438\x0437 %d", L"\x0421\x0435\x0439\x0447\x0430\x0441 \x043D\x0438\x043A\x043E\x0433\x043E \x043D\x0435\x0442 \x0432 \x0441\x0435\x0442\x0438",
       L"\x0438\x0433\x0440\x0430\x0435\x0442 %d \x043C\x0438\x043D", L"\x0432 \x043A\x043E\x043C\x043D\x0430\x0442\x0435",
-      L"\x041E\x0442\x043A\x0440\x043E\x0439\x0442\x0435 \x0432 LAIKA 64", L"\x043F\x0440\x0438\x0433\x043B\x0430\x0448\x0430\x0435\x0442: %s", L"\x0414\x043E\x0431\x0440\x043E \x043F\x043E\x0436\x0430\x043B\x043E\x0432\x0430\x0442\x044C \x0432 LAIKA Online \x00B7 1 \x0432 \x0441\x0435\x0442\x0438" },
+      L"\x041E\x0442\x043A\x0440\x043E\x0439\x0442\x0435 \x0432 LAIKA 64", L"\x043F\x0440\x0438\x0433\x043B\x0430\x0448\x0430\x0435\x0442: %s", L"\x0414\x043E\x0431\x0440\x043E \x043F\x043E\x0436\x0430\x043B\x043E\x0432\x0430\x0442\x044C \x0432 LAIKA Online \x00B7 1 \x0432 \x0441\x0435\x0442\x0438",
+      L"\x041E\x0442\x0432\x0435\x0442\x0438\x0442\x044C %s", L"\x0421\x043E\x043E\x0431\x0449\x0435\x043D\x0438\x0435 \x043E\x0442\x043F\x0440\x0430\x0432\x043B\x0435\x043D\x043E: %s", L"\x041D\x0435 \x0443\x0434\x0430\x043B\x043E\x0441\x044C \x043E\x0442\x043F\x0440\x0430\x0432\x0438\x0442\x044C: %s", L"\x041D\x0430\x0436\x043C\x0438\x0442\x0435 B \x0438 \x043D\x0430\x043F\x0438\x0448\x0438\x0442\x0435 \x043E\x0442\x0432\x0435\x0442" },
     { L"\x6B22\x8FCE\x6765\x5230 LAIKA Online \x00B7 %d \x4F4D\x7528\x6237\x5728\x7EBF", L"%s \x9080\x8BF7\x4F60\xFF1A%s\xFF08\x623F\x95F4 %s\xFF09", L"%s \x9080\x8BF7\x4F60\xFF1A%s",
       L"\x6765\x81EA %s \x7684 LAIKA 64 \x6D88\x606F", L"%s \x5DF2\x4E0A\x7EBF LAIKA Online", L"\x673A\x7BB1", L"%d \x4EBA\x5728\x7EBF", L"%d\x2013%d / %d",
       L"\x73B0\x5728\x6CA1\x6709\x4EBA\x5728\x7EBF", L"\x5DF2\x73A9 %d \x5206\x949F", L"\x5728\x623F\x95F4\x4E2D", L"\x5728 LAIKA 64 \x4E2D\x6253\x5F00",
-      L"\x9080\x8BF7\xFF1A%s", L"\x6B22\x8FCE\x6765\x5230 LAIKA Online \x00B7 1 \x4F4D\x7528\x6237\x5728\x7EBF" },
+      L"\x9080\x8BF7\xFF1A%s", L"\x6B22\x8FCE\x6765\x5230 LAIKA Online \x00B7 1 \x4F4D\x7528\x6237\x5728\x7EBF",
+      L"\x56DE\x590D %s", L"\x6D88\x606F\x5DF2\x53D1\x9001\x7ED9 %s", L"\x65E0\x6CD5\x53D1\x9001\x7ED9 %s", L"\x6309 B \x540E\x8F93\x5165\x56DE\x590D" },
     { L"\x6B61\x8FCE\x4F86\x5230 LAIKA Online \x00B7 %d \x4F4D\x4F7F\x7528\x8005\x5728\x7DDA", L"%s \x9080\x8ACB\x4F60\xFF1A%s\xFF08\x623F\x9593 %s\xFF09", L"%s \x9080\x8ACB\x4F60\xFF1A%s",
       L"\x4F86\x81EA %s \x7684 LAIKA 64 \x8A0A\x606F", L"%s \x5DF2\x4E0A\x7DDA LAIKA Online", L"\x6A5F\x6BBC", L"%d \x4EBA\x5728\x7DDA", L"%d\x2013%d / %d",
       L"\x73FE\x5728\x6C92\x6709\x4EBA\x5728\x7DDA", L"\x5DF2\x73A9 %d \x5206\x9418", L"\x5728\x623F\x9593\x4E2D", L"\x5728 LAIKA 64 \x4E2D\x958B\x555F",
-      L"\x9080\x8ACB\xFF1A%s", L"\x6B61\x8FCE\x4F86\x5230 LAIKA Online \x00B7 1 \x4F4D\x4F7F\x7528\x8005\x5728\x7DDA" },
+      L"\x9080\x8ACB\xFF1A%s", L"\x6B61\x8FCE\x4F86\x5230 LAIKA Online \x00B7 1 \x4F4D\x4F7F\x7528\x8005\x5728\x7DDA",
+      L"\x56DE\x8986 %s", L"\x8A0A\x606F\x5DF2\x50B3\x9001\x7D66 %s", L"\x7121\x6CD5\x50B3\x9001\x7D66 %s", L"\x6309 B \x5F8C\x8F38\x5165\x56DE\x8986" },
 };
 
 static int plugin_lang(void)
@@ -565,11 +574,16 @@ static void from_utf8(WCHAR *out, int size, const char *in)
 // the "p" every half minute it answers without waking (no database read). Its lines: "invite\t<from>\t<game>\t<code>\t
 // <room>" and "dm\t<from>". Inside LAIKA 64 nothing is said (it says it itself). A thread of its own (a connection
 // may wait seconds); retried after 30 s, then longer, up to 5 minutes.
-#define LAIKA64_TITLE 0x48413632
+#define LAIKA64_TITLE 0x4C4B3634   // (LAIKA 64's own ID since 2026-11-23; 0x48413632 was Harissa64 V2's, shared)
 #define INVITE_KEEP_MS (10 * 60 * 1000)
 struct Invite { DWORD at; char from[24], game[48], code[8], room[48]; };
 static Invite s_invite;                 // the last invitation (the Guide's window shows it on top for a while)
 static volatile LONG s_inviteSet;
+// The last message received over a game (the Guide's LAIKA row shows it, A answers it: reply_start, below).
+#define DM_KEEP_MS (10 * 60 * 1000)
+struct LastDm { DWORD at; char from[24], text[160]; };
+static LastDm s_dm;
+static volatile LONG s_dmSet;
 
 static int account(char *name, int nameSize, char *token, int tokenSize)
 {
@@ -588,7 +602,7 @@ static int account(char *name, int nameSize, char *token, int tokenSize)
 
 static int inbox_wanted(void)
 {
-    return launch_setting("gamenotices", 0) && !quiet();
+    return launch_setting("gamenotices2", 1) && !quiet();   // (on unless turned off in LAUNCH since 12-24: ll_settings.cpp)
 }
 
 // A socket connected to the server (port 80), or INVALID_SOCKET.
@@ -622,6 +636,211 @@ static SOCKET server_connect(void)
     s_xn.setopt(XNCALLER_SYSAPP, s, SOL_SOCKET, 0x5801, (const char *)&yes, sizeof(yes));   // (insecure: outside Xbox Live)
     if (s_xn.connect(XNCALLER_SYSAPP, s, (const sockaddr *)&to, sizeof(to)) != 0) { s_xn.close(XNCALLER_SYSAPP, s); return INVALID_SOCKET; }
     return s;
+}
+
+// ---- What the player is playing, told to the server: an Xbox 360 or Arcade game of LAUNCH's library (its name from
+// data\names360.txt, "<title ID> <name>") shows in LAIKA Online as what that player plays and for how long, as LAIKA
+// 64's games do - LAUNCH itself is closed then. GET /v1/launch?g=&t=&s=<name> (the linked account's), at the game's
+// start and every PRESENCE_S; the answer not read. A short thread (a connection may wait seconds).
+#define PRESENCE_S 120
+static char s_presName[64];
+
+static void url_put(char *out, int size, const char *s)
+{
+    static const char hex[] = "0123456789ABCDEF";
+    int o = (int)strlen(out);
+    for (; *s && o < size - 4; s++)
+    {
+        const unsigned char c = (unsigned char)*s;
+        if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.') out[o++] = (char)c;
+        else { out[o++] = '%'; out[o++] = hex[c >> 4]; out[o++] = hex[c & 15]; }
+    }
+    out[o] = 0;
+}
+
+// The game's name as the library has it ("" when it is not there).
+static void presence_name(DWORD title, char *out, int size)
+{
+    static char names[16384];
+    char key[12];
+    const char *p;
+    int i;
+    out[0] = 0;
+    if (read_data("names360.txt", names, sizeof(names)) <= 0) return;
+    _snprintf(key, sizeof(key) - 1, "%08lX ", title);
+    key[sizeof(key) - 1] = 0;
+    for (p = names; (p = strstr(p, key)) != NULL; p++)
+        if (p == names || p[-1] == '\n')
+        {
+            for (p += 9, i = 0; *p && *p != '\r' && *p != '\n' && i < size - 1; ) out[i++] = *p++;
+            out[i] = 0;
+            return;
+        }
+}
+
+static DWORD __stdcall presence_thread(LPVOID)
+{
+    char name[32], token[64], ask[512];
+    SOCKET s;
+    if (!account(name, sizeof(name), token, sizeof(token))) return 0;
+    strcpy(ask, "GET /v1/launch?g=");
+    url_put(ask, sizeof(ask), name);
+    strcat(ask, "&t=");
+    url_put(ask, sizeof(ask), token);
+    strcat(ask, "&s=");
+    url_put(ask, sizeof(ask), s_presName);
+    if (strlen(ask) > sizeof(ask) - 120) return 0;
+    strcat(ask, " HTTP/1.0\r\nHost: " ONLINE_HOST "\r\nUser-Agent: LAIKA-Plugin\r\nConnection: close\r\n\r\n");
+    SecureZeroMemory(token, sizeof(token));
+    if ((s = server_connect()) == INVALID_SOCKET) return 0;
+    if (s_xn.send(XNCALLER_SYSAPP, s, ask, (int)strlen(ask), 0) > 0)
+    {
+        char buf[256];
+        while (s_xn.recv(XNCALLER_SYSAPP, s, buf, sizeof(buf), 0) > 0) {}   // (the answer let through, not read)
+    }
+    SecureZeroMemory(ask, sizeof(ask));
+    s_xn.close(XNCALLER_SYSAPP, s);
+    return 0;
+}
+
+// ---- A message answered from the Guide (proto_guia_responder 1-3, 12-24): A on the LAIKA row while it shows the last
+// message opens the console's keyboard (the message under its title); what is typed goes to the server as LAIKA 64's
+// messages do (GET /v1/dm, the linked account's) and a notice says it went. A thread of its own: the keyboard waits for
+// the player, the connection may wait seconds.
+static volatile LONG s_replying;
+static DWORD s_replyUser;   // the controller that pressed A in the Guide (XUIMessagePress): the keyboard's
+
+static void to_utf8(char *out, int size, const WCHAR *in)
+{
+    int n = 0;
+    for (; *in && n < size - 4; in++)
+    {
+        const DWORD c = *in;
+        if (c < 0x80) out[n++] = (char)c;
+        else if (c < 0x800) { out[n++] = (char)(0xC0 | (c >> 6)); out[n++] = (char)(0x80 | (c & 0x3F)); }
+        else { out[n++] = (char)(0xE0 | (c >> 12)); out[n++] = (char)(0x80 | ((c >> 6) & 0x3F)); out[n++] = (char)(0x80 | (c & 0x3F)); }
+    }
+    out[n] = 0;
+}
+
+// The answer sent; 1 when the server said OK (after its headers: ~600 bytes from Cloudflare, more than the 512 read at
+// first - "not sent" said of a message that went, 12-24).
+static int reply_send(const char *to, const char *text)
+{
+    static char buf[4096];
+    char name[32], token[64], ask[1400];
+    const char *body;
+    SOCKET s;
+    int got = 0, n;
+    if (!account(name, sizeof(name), token, sizeof(token))) return 0;
+    strcpy(ask, "GET /v1/dm?g=");
+    url_put(ask, sizeof(ask), name);
+    strcat(ask, "&t=");
+    url_put(ask, sizeof(ask), token);
+    strcat(ask, "&to=");
+    url_put(ask, sizeof(ask), to);
+    strcat(ask, "&text=");
+    url_put(ask, sizeof(ask), text);
+    SecureZeroMemory(token, sizeof(token));
+    if (strlen(ask) > sizeof(ask) - 120) { SecureZeroMemory(ask, sizeof(ask)); return 0; }
+    strcat(ask, " HTTP/1.0\r\nHost: " ONLINE_HOST "\r\nUser-Agent: LAIKA-Plugin\r\nConnection: close\r\n\r\n");
+    if ((s = server_connect()) == INVALID_SOCKET) { SecureZeroMemory(ask, sizeof(ask)); return 0; }
+    n = (int)strlen(ask);
+    if (s_xn.send(XNCALLER_SYSAPP, s, ask, n, 0) == n)
+        while (got < (int)sizeof(buf) - 1 && (n = s_xn.recv(XNCALLER_SYSAPP, s, buf + got, sizeof(buf) - 1 - got, 0)) > 0) got += n;
+    SecureZeroMemory(ask, sizeof(ask));
+    s_xn.close(XNCALLER_SYSAPP, s);
+    buf[got] = 0;
+    body = strstr(buf, "\r\n\r\n");
+    return body && !strncmp(body + 4, "OK", 2);
+}
+
+static DWORD __stdcall reply_thread(LPVOID)
+{
+    static WCHAR typed[121], head[64], said[121];
+    WCHAR who[24];
+    char to[24], text[400];
+    XOVERLAPPED ov;
+    DWORD r;
+    __try
+    {
+        strncpy(to, s_dm.from, sizeof(to) - 1);
+        to[sizeof(to) - 1] = 0;
+        from_utf8(who, 24, to);
+        from_utf8(said, 121, s_dm.text);
+        _snwprintf(head, 63, ptext(PT_REPLY), who);
+        head[63] = 0;
+        typed[0] = 0;
+        Sleep(300);   // (the Guide's press done first)
+        // The controller that pressed A (12-24: XUSER_INDEX_ANY, then the first controller's, left the keyboard waiting
+        // for a pad nobody held - the Guide hung with it).
+        {
+            // The Guide closed first (12-24: the keyboard over the open Guide hung the console at the first key): the
+            // system's XN_SYS_UI saying its UI went away, waited for a minute at most (else no keyboard at all).
+            HANDLE l = XNotifyCreateListener(XNOTIFY_SYSTEM);
+            DWORD id = 0, waited = 0;
+            ULONG_PTR param = 0;
+            int closed = 0;
+            if (l)
+            {
+                while (!closed && waited < 60000)
+                {
+                    while (XNotifyGetNext(l, 0, &id, &param))
+                        if (id == XN_SYS_UI && !param) closed = 1;
+                    if (!closed) { Sleep(50); waited += 50; }
+                }
+                CloseHandle(l);
+            }
+            if (!closed) { InterlockedExchange(&s_replying, 0); return 0; }
+            Sleep(250);
+        }
+        memset(&ov, 0, sizeof(ov));
+        r = XShowKeyboardUI(s_replyUser, VKBD_DEFAULT, L"", head, said, typed, 121, &ov);
+        if (r == ERROR_IO_PENDING)
+        {
+            // waited here at most 3 minutes; then taken away (nothing left on the screen holding the Guide)
+            DWORD waited = 0;
+            while (!XHasOverlappedIoCompleted(&ov) && waited < 180000) { Sleep(100); waited += 100; }
+            if (!XHasOverlappedIoCompleted(&ov)) XCancelOverlapped(&ov);
+            r = XGetOverlappedResult(&ov, NULL, TRUE);
+            if (r == ERROR_SUCCESS && typed[0])
+            {
+                const int ok = reply_send(to, (to_utf8(text, sizeof(text), typed), text));
+                WCHAR note[120];
+                _snwprintf(note, 119, ptext(ok ? PT_SENT : PT_SEND_FAIL), who);
+                note[119] = 0;
+                notify(14, note);
+                if (ok) InterlockedExchange(&s_dmSet, 0);   // (answered: the row is LAIKA Online again)
+            }
+        }
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) { }
+    InterlockedExchange(&s_replying, 0);
+    return 0;
+}
+
+static void reply_start(DWORD user)
+{
+    HANDLE t = NULL;
+    DWORD tid = 0;
+    if (InterlockedCompareExchange(&s_replying, 1, 0)) return;   // (one keyboard at a time)
+    s_replyUser = user < 4 ? user : 0;
+    ExCreateThread(&t, 0x8000, &tid, (PVOID)XapiThreadStartup, reply_thread, NULL, EX_CREATE_FLAG_SYSTEM);
+    if (t) CloseHandle(t);
+    else InterlockedExchange(&s_replying, 0);
+}
+
+// A message waiting for an answer (the last one, younger than DM_KEEP_MS).
+static int dm_waiting(void) { return s_dmSet && GetTickCount() - s_dm.at < DM_KEEP_MS; }
+
+static void presence_tell(DWORD title)
+{
+    HANDLE t = NULL;
+    DWORD tid = 0;
+    presence_name(title, s_presName, sizeof(s_presName));
+    if (!s_presName[0]) return;   // (not one of the library's Xbox 360 games)
+    ExCreateThread(&t, 0x4000, &tid, (PVOID)XapiThreadStartup, presence_thread, NULL, EX_CREATE_FLAG_SYSTEM);
+    if (t) CloseHandle(t);
 }
 
 // A text frame to the server (a client's frames are masked).
@@ -677,11 +896,27 @@ static void inbox_line(const char *line)
     }
     else if (!strcmp(kind, "dm"))
     {
-        char who[24];
-        field(p, who, sizeof(who));
-        if (title == LAIKA64_TITLE || quiet() || !launch_setting("gamemsgs", 1)) return;
+        // "dm\t<from>\t<text>": who and what it says ("<from>: <text>"); a server of before told only who
+        char who[24], said[160];
+        WCHAR words[121];
+        field(field(p, who, sizeof(who)), said, sizeof(said));
+        if (title == LAIKA64_TITLE) return;
+        if (who[0] && said[0])
+        {
+            // kept for the Guide (its row, A to answer)
+            InterlockedExchange(&s_dmSet, 0);
+            s_dm.at = GetTickCount();
+            strncpy(s_dm.from, who, sizeof(s_dm.from) - 1);
+            s_dm.from[sizeof(s_dm.from) - 1] = 0;
+            strncpy(s_dm.text, said, sizeof(s_dm.text) - 1);
+            s_dm.text[sizeof(s_dm.text) - 1] = 0;
+            InterlockedExchange(&s_dmSet, 1);
+        }
+        if (quiet() || !launch_setting("gamemsgs", 1)) return;
         from_utf8(from, 24, who);
-        _snwprintf(text, 199, ptext(PT_DM), from);
+        from_utf8(words, 121, said);
+        if (words[0]) _snwprintf(text, 199, L"%s: %s", from, words);
+        else _snwprintf(text, 199, ptext(PT_DM), from);
     }
     else if (!strcmp(kind, "friend"))
     {
@@ -1467,7 +1702,22 @@ static HRESULT __stdcall online_btn_proc(HXOBJ, XMsg *msg, void *)
     {
         msg->handled = TRUE;
         s_guideAsk = 1;   // (the list asked again if old)
-        __try { window_open(); }
+        __try
+        {
+            // the row shows the last message: A answers it, on the keyboard of the controller that pressed
+            DWORD user = 0;
+            __try { if (msg->data && msg->cbData >= 5) user = ((const BYTE *)msg->data)[4]; }   // XUIMessagePress.UserIndex
+            __except (EXCEPTION_EXECUTE_HANDLER) { }
+            if (dm_waiting())
+            {
+                static WCHAR hint[48];
+                wcsncpy(hint, ptext(PT_CLOSE_TO_WRITE), 47);
+                hint[47] = 0;
+                set_string(s_onlineBtn, L"Text", hint);   // (the keyboard comes once the Guide is closed: reply_thread)
+                reply_start(user);
+            }
+            else window_open();
+        }
         __except (EXCEPTION_EXECUTE_HANDLER) { }
     }
     else if (msg->message == XM_SET_FOCUS_) set_color(s_onlineCount, 0xFFFFFFFF);
@@ -1510,12 +1760,29 @@ static void online_button(HXOBJ scene)
     pos.y += 28.0f;
     s_xSetPos(btn, &pos);
     if ((hr = s_xAddChild(scene, btn)) < 0) return;
-    set_string(btn, L"Text", L"LAIKA Online");   // (after it is in the scene: before, it was lost)
+    if (dm_waiting())
+    {
+        // the last message received over a game: "<from>: <text>" (cut to the row), a blue 1 on the right
+        static WCHAR row[48];
+        WCHAR who[24], said[121];
+        from_utf8(who, 24, s_dm.from);
+        from_utf8(said, 121, s_dm.text);
+        _snwprintf(row, 47, L"%s: %s", who, said);
+        row[47] = 0;
+        if (wcslen(row) > 30) wcscpy(row + 29, L"\x2026");
+        set_string(btn, L"Text", row);
+    }
+    else set_string(btn, L"Text", L"LAIKA Online");   // (after it is in the scene: before, it was lost)
     s_xGetId(last, &lastId);
     if (lastId) set_string(btn, L"NavUp", lastId);
     set_string(last, L"NavDown", L"btnLaikaOnline");
     s_onlineBtn = btn;
-    if (online >= 0 && GetTickCount() - s_onlineAt <= ONLINE_STALE_MS)
+    if (dm_waiting())
+    {
+        guide_dot(btn, 293.0f, 14.0f, 8.0f, 0xFF3C8CFF);
+        guide_text(btn, L"1", 285.0f, 3.0f, 16.0f, 22.0f, 0xFFFFFFFF, 0x400 | 0x1000 | 0x4, 0.62f);
+    }
+    else if (online >= 0 && GetTickCount() - s_onlineAt <= ONLINE_STALE_MS)
     {
         _snwprintf(count, 15, L"%d", online);
         count[15] = 0;
@@ -1606,7 +1873,7 @@ static void guide_start(void)
 
 static DWORD __stdcall plugin_thread(LPVOID)
 {
-    DWORD title = 0, since = 0, written = 0;
+    DWORD title = 0, since = 0, written = 0, toldAt = 0;
     Sleep(15000);   // (the title that loaded it settles first: its screen is up when the notice shows)
     resolve();
     link_folder();
@@ -1641,6 +1908,7 @@ static DWORD __stdcall plugin_thread(LPVOID)
             // (the notice of LAIKA Online's players and the temperatures: once, at the console's start - not again
             // with each game; the players asked again then, for the Guide)
             if (title && title != 0x4C4C4E43 && title != 0xFFFE07D1) online_refresh();
+            toldAt = now - PRESENCE_S + 20;   // (what is playing told 20 s after it began: a game that only passed by, not)
         }
         else if (now - written >= WRITE_S)
         {
@@ -1651,6 +1919,12 @@ static DWORD __stdcall plugin_thread(LPVOID)
         {
             s_guideAsk = 0;
             online_refresh();
+        }
+        // a game (not LAUNCH, the dashboard, nor LAIKA 64, which tells its own): what is playing told every PRESENCE_S
+        if (title && title != 0x4C4C4E43 && title != 0xFFFE07D1 && title != LAIKA64_TITLE && title != 0x48413632 && now - toldAt >= PRESENCE_S)
+        {
+            toldAt = now;
+            presence_tell(title);
         }
         Sleep(TICK_MS);
     }

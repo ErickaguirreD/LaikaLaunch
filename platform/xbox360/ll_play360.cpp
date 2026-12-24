@@ -19,6 +19,7 @@
 #define LOG_FILE "game:\\data\\plugin_log.txt"
 #define DONE_FILE "game:\\data\\play360.txt"
 #define PENDING_FILE "game:\\data\\play360_pending.txt"
+#define NAMES_FILE "game:\\data\\names360.txt"
 #define SITTING_MAX_S (24 * 60 * 60)
 #define PENDING_MAX 200
 
@@ -108,6 +109,34 @@ void Play360Collect(const std::vector<Game> &games)
     }
     write_done(upTo);
     H64_INFO("[play360] %u games counted (read up to %lu)", (unsigned)seconds.size(), upTo);
+}
+
+// The Xbox 360 and Arcade games' names by title ID for the plugin (data\names360.txt, "<title ID> <name>"): playing one,
+// it tells the server its name - the player shows playing it, as LAIKA 64's games show. Written only when it changed.
+void Play360Names(const std::vector<Game> &games)
+{
+    std::string text, had;
+    char row[200];
+    size_t i;
+    FILE *f;
+    for (i = 0; i < games.size(); i++)
+        if (games[i].titleId && (games[i].cat == CAT_360 || games[i].cat == CAT_ARCADE))
+        {
+            _snprintf(row, sizeof(row) - 1, "%08lX %s\n", games[i].titleId, games[i].name);
+            row[sizeof(row) - 1] = 0;
+            if (text.find(row, 0, 9) == std::string::npos) text += row;   // (one line a title)
+        }
+    if ((f = fopen(NAMES_FILE, "rb")) != NULL)
+    {
+        size_t n;
+        while ((n = fread(row, 1, sizeof(row), f)) > 0) had.append(row, n);
+        fclose(f);
+    }
+    if (had == text) return;
+    CreateDirectoryA("game:\\data", NULL);
+    if ((f = fopen(NAMES_FILE, "wb")) == NULL) return;
+    fwrite(text.data(), 1, text.size(), f);
+    fclose(f);
 }
 
 static void url_enc(const char *s, char *out, int size)

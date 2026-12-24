@@ -73,6 +73,7 @@ static void parse(char *body, OnlineState *st)
             u->playingS = atoi(f[6]);
             u->ms = n >= 8 ? atoi(f[7]) : -1;
             u->minutes = n >= 9 ? atoi(f[8]) : -1;
+            u->plat = n >= 10 ? atoi(f[9]) : 0;
         }
         else if (!strcmp(f[0], "R") && n >= 8 && st->rooms < ONLINE_MAX_ROOMS)
         {
@@ -113,7 +114,7 @@ static DWORD WINAPI online_thread(LPVOID)
         {
             u8 *body = NULL;
             u32 len = 0;
-            char path[200] = "/v1/launch";
+            char path[200] = "/v1/launch?p=1";   // (p=1: each player's plat too)
             int status;
             {
                 // every two minutes the linked LAIKA 64 account with it: the player shows online in LAIKA 64
@@ -124,7 +125,7 @@ static DWORD WINAPI online_thread(LPVOID)
                 AccountToken(token, sizeof(token));
                 if (acc.linked && token[0] && (!presenceAt || GetTickCount() - presenceAt >= PRESENCE_MS))
                 {
-                    _snprintf(path, sizeof(path) - 1, "/v1/launch?g=%s&t=%s", acc.name, token);
+                    _snprintf(path, sizeof(path) - 1, "/v1/launch?g=%s&t=%s&p=1", acc.name, token);
                     path[sizeof(path) - 1] = 0;
                     presenceAt = GetTickCount();
                 }

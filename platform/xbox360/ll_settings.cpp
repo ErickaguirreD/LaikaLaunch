@@ -59,7 +59,7 @@ static void defaults(Settings *s)
     s->wallDim = 40;
     s->noticeRooms = 1;
     s->noticeGames = 1;
-    s->gameInvites = s->gameMsgs = 1;
+    s->gameNotices = s->gameInvites = s->gameMsgs = 1;   // (in-game notices on from 12-24: the invitations reach a 360 game)
     s->plugTemps = s->plugOnline = 1;
     s->homeHints = 1;
     s->uiRes = UIRES_720;
@@ -155,7 +155,9 @@ void SettingsLoad(Settings *s)
         else if (!strcmp(line, "noticerooms")) s->noticeRooms = v ? 1 : 0;
         else if (!strcmp(line, "noticegames")) s->noticeGames = v ? 1 : 0;
         else if (!strcmp(line, "noticeplayers")) s->noticePlayers = v ? 1 : 0;
-        else if (!strcmp(line, "gamenotices")) s->gameNotices = v ? 1 : 0;
+        // "gamenotices2": the in-game notices as chosen since they came on by default (12-24); the "gamenotices" of
+        // before (0 for everyone who never touched it) is not read, so they come on once
+        else if (!strcmp(line, "gamenotices2")) s->gameNotices = v ? 1 : 0;
         else if (!strcmp(line, "gameinvites")) s->gameInvites = v ? 1 : 0;
         else if (!strcmp(line, "gamemsgs")) s->gameMsgs = v ? 1 : 0;
         else if (!strcmp(line, "gamefriends")) s->gameFriends = v ? 1 : 0;
@@ -285,7 +287,7 @@ void SettingsSave(const Settings *s)
         fprintf(f, "lang=%s\n", s->lang >= 0 ? LangCode(s->lang) : "auto");
         fprintf(f, "mediavolume=%d\ncontentlang=%d\nvideofit=%d\n", s->mediaVolume, s->contentLang, s->videoFit);
         fprintf(f, "homehide=%d\nstarttab=%d\nviewlock=%d\n", s->homeHide, s->startTab, s->viewLock);
-        fprintf(f, "gamenotices=%d\ngameinvites=%d\ngamemsgs=%d\ngamefriends=%d\nplugtemps=%d\nplugonline=%d\n", s->gameNotices, s->gameInvites,
+        fprintf(f, "gamenotices2=%d\ngameinvites=%d\ngamemsgs=%d\ngamefriends=%d\nplugtemps=%d\nplugonline=%d\n", s->gameNotices, s->gameInvites,
                 s->gameMsgs, s->gameFriends, s->plugTemps, s->plugOnline);
         fprintf(f, "homehints=%d\n", s->homeHints);
         fprintf(f, "wall=%d\nwallfile=%s\nwallfit=%d\nwallsecs=%d\nwalltrans=%d\nwallshuffle=%d\nwalldim=%d\nmusicorder=%d\n", s->wallOn, s->wallFile,

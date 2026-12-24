@@ -31,8 +31,6 @@ extern AVCodec ff_h264_decoder;
 
 static void ff_log_line(const char *line) { H64_INFO("[tv] ffmpeg: %s", line); }
 static int video_on(void);   // (below: a picture stream open)
-extern volatile DWORD g_uiDevWaitMs;   // DIAG (xb_ui.cpp)
-static DWORD s_ffDecMs, s_ffWaitMs, s_ffGpu, s_ffCpu;   // DIAG: 5 s sums
 static D3DDevice *dev_lock(void) { return x360hw_lock(); }
 static void dev_lock_v(void) { dev_lock(); }
 
@@ -126,22 +124,13 @@ static int ff_decode(FfDec *d, const u8 *data, u32 size, long long pts, unsigned
     pkt.data = (uint8_t *)data;
     pkt.size = (int)size;
     pkt.pts = pts;
-    {
-        const DWORD t0 = GetTickCount();
-        r = avcodec_decode_video2(d->c, d->f, &got, &pkt);
-        s_ffDecMs += GetTickCount() - t0;
-    }
+    r = avcodec_decode_video2(d->c, d->f, &got, &pkt);
     if (r == AVERROR_PATCHWELCOME) { *patch = 1; return 0; }
     if (r < 0 || !got) return 0;
     if (d->f->format == AV_PIX_FMT_X360)
     {
         X360HwPicture *p = (X360HwPicture *)d->f->data[3];
-        {
-            const DWORD t0 = GetTickCount();
-            x360hw_wait(d->f);   // (the GPU done with it; the CPU's stale lines dropped: it is copied from here)
-            s_ffWaitMs += GetTickCount() - t0;
-        }
-        s_ffGpu++;
+        x360hw_wait(d->f);   // (the GPU done with it; the CPU's stale lines dropped: it is copied from here)
         dst[0] = p->data[0];
         dst[1] = p->data[1];
         dst[2] = p->data[2];
@@ -155,7 +144,6 @@ static int ff_decode(FfDec *d, const u8 *data, u32 size, long long pts, unsigned
         dst[0] = d->f->data[0];
         dst[1] = d->f->data[1];
         dst[2] = d->f->data[2];
-        s_ffCpu++;
         info->UsrData.sSystemBuffer.iStride[0] = d->f->linesize[0];
         info->UsrData.sSystemBuffer.iStride[1] = d->f->linesize[1];
         w = d->c->width;
@@ -248,7 +236,6 @@ static volatile LONG s_queueDrops;      // pictures left out at a full queue (th
 static char s_lastVar[4096], s_lastSnd[4096];   // the variant and sound list playing (a reopening goes straight to them)
 static volatile LONG s_fast;        // the next TvPlay a reopening: those two used, the qualities and the last picture kept
 static volatile LONG s_reopening;   // a reopening going on (until its first picture): the last picture stays, "Reanudando"
-static volatile LONG s_sndPushed;       // DIAG: frames handed to the voice (5 s)
 static long long s_pausedAt = -1;
 static volatile long long s_seekMs;     // a film: where it starts (ms)
 static volatile long long s_durMs;      // a film's length (0: a live channel)
@@ -511,21 +498,7 @@ static DWORD WINAPI video_thread(LPVOID param)
                 if (un) H64_DEBUG("[tv] 5 s: %d pictures came out of order", un);
             }
 #if LL_FFMPEG
-            {
-                // DIAG: the sound
-                static u64 playedBefore;
-                const u64 played = xb_audio_preview_played();
-                float vol, lev;
-                int voice;
-                xb_audio_preview_diag(&vol, &lev, &voice);
-                H64_DEBUG("[tv] sound 5 s: %d frames handed, %d played, volume %d%%, fade %d%%, voice %d, audio %d, paused %d", (int)InterlockedExchange(&s_sndPushed, 0),
-                         (int)(played - playedBefore), (int)(vol * 100), (int)(lev * 100), voice, (int)s_audioOn, (int)s_paused);
-                playedBefore = played;
-            }
             if (s_queueDrops) H64_DEBUG("[tv] 5 s: %d pictures left out at the queue (the decoder behind)", (int)InterlockedExchange(&s_queueDrops, 0));
-            H64_DEBUG("[tv] ffmpeg 5 s: %u on the GPU, %u on the CPU; decode %u ms, GPU wait %u ms; the main loop waited %u ms for the device; %d pictures waiting to be decoded",
-                     s_ffGpu, s_ffCpu, s_ffDecMs, s_ffWaitMs, (unsigned)InterlockedExchange((volatile LONG *)&g_uiDevWaitMs, 0), s_auCount);
-            s_ffGpu = s_ffCpu = s_ffDecMs = s_ffWaitMs = 0;
 #endif
             H64_DEBUG("[tv] 5 s: %d decoded (%d ms each, %d with errors), %d shown, %d late, %d left out, %d ms converting each, %d re-timed (%d ms behind the sound)", stDec,
                      stDec ? (int)(stDecMs / stDec) : 0, stErr, stShown, stLate, stDrop + dropped, stShown ? (int)(stConvMs / stShown) : 0, stRetime, (int)vAdj);
@@ -703,7 +676,6 @@ struct Sound
 static void sound_send(LONG gen, Sound *s)
 {
     while (gen == s_gen && s->accN && !xb_audio_preview_push(s->acc, s->accN)) Sleep(5);
-    InterlockedExchangeAdd(&s_sndPushed, (LONG)s->accN);
     s->pushed += s->accN;
     s->accN = 0;
 }

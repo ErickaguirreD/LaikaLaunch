@@ -180,6 +180,20 @@ static long long http_date(const char *v)
     return days * 86400 + hh * 3600 + mm * 60 + ss;
 }
 
+// The earliest the clock can be: the day this build was made (__DATE__, "Dec 23 2026"), never before NET_CLOCK_FLOOR.
+// (A fixed date got old: GitHub's release files had a certificate newer than it - TLS error 54, no update.)
+static long long clock_floor(void)
+{
+    char v[40], mon[4] = { 0 };
+    int d = 0, y = 0;
+    long long b;
+    if (sscanf(__DATE__, "%3s %d %d", mon, &d, &y) != 3) return NET_CLOCK_FLOOR;
+    _snprintf(v, sizeof(v) - 1, ", %d %s %d 00:00:00", d, mon, y);
+    v[sizeof(v) - 1] = 0;
+    b = http_date(v);
+    return b > NET_CLOCK_FLOOR ? b : NET_CLOCK_FLOOR;
+}
+
 // The time from `host`'s plain HTTP answer (whatever it is: a redirect to HTTPS has the Date too); 0 when none.
 static long long server_secs(const char *host)
 {
@@ -231,9 +245,15 @@ static void clock_fix(const char *host)
     }
     {
         // more than a minute off: set right (a server's Date is good to a second or two)
-        const long long mine = console_secs(), theirs = server_secs(host);
+        // (the host asked first, else other servers that answer plain HTTP: github.com's gave no time on a Fat)
+        static const char *const others[] = { "laika64.laikaemu.workers.dev", "www.google.com", "www.microsoft.com" };
+        const long long mine = console_secs(), floor = clock_floor();
+        long long theirs = server_secs(host);
+        int k;
+        for (k = 0; !theirs && k < (int)(sizeof(others) / sizeof(others[0])); k++)
+            if (_stricmp(host, others[k])) { theirs = server_secs(others[k]); if (theirs) host = others[k]; }
         if (theirs && theirs >= NET_CLOCK_FLOOR - 86400) s_clockOffset = theirs - mine > 60 || mine - theirs > 60 ? theirs - mine : 0;
-        else if (mine < NET_CLOCK_FLOOR) s_clockOffset = NET_CLOCK_FLOOR - mine;
+        else if (mine < floor) s_clockOffset = floor - mine;
         if (s_clockOffset)
             H64_INFO("[net] the console's clock is %lld s (%lld days) off (%s, from %s): corrected", s_clockOffset, s_clockOffset / 86400,
                      theirs ? "server's time" : "no server time", host);

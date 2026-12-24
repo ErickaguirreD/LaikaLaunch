@@ -401,7 +401,6 @@ unsigned UiFrameCount(void) { return s_uiFrames; }
 static void (*s_devLock)(void), (*s_devUnlock)(void);
 static int (*s_devRelaxed)(void);
 static int s_devHeld;   // the main loop holds the shared device now
-volatile DWORD g_uiDevWaitMs;   // DIAG: ms the main loop waited for the shared device
 
 void UiSetDeviceLock(void (*lock)(void), void (*unlock)(void))
 {
@@ -427,12 +426,7 @@ void UiPresent(IDirect3DDevice9 *dev)
     if (s_devUnlock && s_devHeld) { s_devUnlock(); s_devHeld = 0; }
     if (spent < 9) Sleep(9 - spent);
     else if (s_devUnlock) Sleep(1);
-    if (s_devLock)
-    {
-        const DWORD t0 = GetTickCount();
-        UiDeviceLock();
-        g_uiDevWaitMs += GetTickCount() - t0;   // DIAG
-    }
+    if (s_devLock) UiDeviceLock();
     if (dev)
     {
         dev->GetRenderState(D3DRS_PRESENTINTERVAL, &was);
@@ -1843,13 +1837,17 @@ static int utf8_len(const char *s)
     return (int)(p - s);
 }
 
+// Chinese characters, their punctuation and the kana (not Arabic's presentation forms, U+FB50 on: with a plain
+// c >= 0x2E80 those were looked for in the Chinese atlas and wrapped a letter at a time).
+static int is_cjk(u32 c) { return (c >= 0x2E80 && c <= 0x9FFF) || (c >= 0xF900 && c <= 0xFAFF) || (c >= 0xFE30 && c <= 0xFE4F) || (c >= 0xFF00 && c <= 0xFFEF); }
+
 static const UiAtlasGlyph *glyph(int font, u32 c)
 {
     int lo = 95, hi = UI_ATLAS_COUNT - 1;
     const UiAtlasGlyph *g = s_glyphTab[font ? 1 : 0];
     if (c == 0xA0 || (c >= 0x2000 && c <= 0x200A) || c == 0x202F || c == 0x205F || c == 0x3000) c = ' ';   // other spaces (no-break, thin...): a space
     if (c >= 32 && c < 127) return &g[c - 32];   // ASCII: the first 95, in order
-    if (c >= 0x2E80 && s_cjkTab)
+    if (s_cjkTab && is_cjk(c))
     {
         // Chinese: its own atlas (one weight for both; draw_glyph tells them apart by the pointer).
         int a = 0, b = s_cjkTab->count - 1;
@@ -2127,7 +2125,7 @@ static const char *wrap_word_end(const char *q)
         const char *r = q;
         u32 c = utf8_next(&r, q + utf8_len(q));
         if (cjk_opens(c)) { q = r; take = 1; continue; }
-        if (c >= 0x2E80 && !cjk_closes(c))
+        if (is_cjk(c) && !cjk_closes(c))
         {
             if (!take) break;
             q = r;

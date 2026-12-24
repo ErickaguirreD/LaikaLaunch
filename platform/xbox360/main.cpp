@@ -7428,6 +7428,9 @@ int __cdecl main()
 
     CreateDirectoryA(MUSIC_DIR, NULL);
     xb_audio_init();
+    // The system's own screen saver off: after minutes without a press it came on, and the sound changed with it
+    // until the next press (user report 12-24). LAUNCH has its own screen saver.
+    XEnableScreenSaver(FALSE);
     SettingsLoad(&g_settings);
     UiSetTranslate(L);   // everything drawn in the chosen language (ll_lang.cpp)
     SettingsApply(&g_settings);
@@ -7603,6 +7606,7 @@ int __cdecl main()
     AccountStart();
     Play360Collect(s_games);   // (the Xbox 360 games played since: their minutes for the ranking)
     Play360Send();
+    Play360Names(s_games);     // (their names for the plugin: what the player is playing, shown online)
     WeatherStart();
     UpdateCheckStart(H64_VERSION_STRING);   // GitHub's latest release, in the background
     SystemSetBackupFlush(backup_flush);
@@ -7990,13 +7994,6 @@ int __cdecl main()
             UiDeviceLock();
         }
         drawnAt = GetTickCount();
-        {
-            // DIAG: the first frames after a video (a hang leaving one)
-            static int wasLean, after;
-            if (wasLean && !lean) after = 5;
-            wasLean = lean;
-            if (after > 0) { H64_DEBUG("[main] frame after the video (%d)", 6 - after); after--; }
-        }
         covers_update(dev);
         textures_take(dev);
         GameOptsUpdate();
